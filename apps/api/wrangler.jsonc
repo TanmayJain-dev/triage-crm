@@ -13,6 +13,8 @@
   "vars": {
     "APP_ENV": "production",
     "RP_NAME": "Triage CRM",
-    "ALLOWED_ORIGIN": "https://triage-crm.workers.dev"
+    "RP_ID": "triage-crm.tanmayjain.workers.dev",
+    "EXPECTED_ORIGIN": "https://triage-crm.tanmayjain.workers.dev",
+    "ALLOWED_ORIGIN": "https://triage-crm.tanmayjain.workers.dev"
   }
 }

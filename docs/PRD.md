@@ -123,6 +123,14 @@ CREATE INDEX idx_sync_changes_seq ON sync_changes (seq);
 - **`v1b` (Post-Daily-Driver Polish):**
   - Connectors (batch-polled to stay `<60 CU-hrs/mo` on Neon Free): Google Calendar 2-way (`calendar.events`), GitHub, Vercel, `TJStats` (`/api/overview.js`), `CampusIQ`, YouTube RSS.
   - Optional 40-line read-only Bash RAM notifier (no Tauri, no auto-killing).
+  - **Canvas Studio (Mandatory Before Finalizing v1 — Deferred From Current Deploy):**
+    - Replace plain-text-only note taking with an integrated freeform **draw + paint + write + chart** studio (explicitly richer than stock Excalidraw's sketchy wireframe feel):
+      - Freehand pen, brush, highlighter, eraser, color/stroke presets, smooth strokes, and basic layers/fill feel.
+      - Rich inline text blocks & sticky notes directly on canvas, linked back to Triage items/notes.
+      - Diagrams & charting tools: crisp shapes, smart snap/connectors, flowcharts, mind maps, and structured data charts/tables (e.g., ECharts/Recharts/SVG or Mermaid block embeds).
+      - Image & PDF page drop/annotation directly onto canvas.
+      - Export to PNG/SVG + JSON scene persistence in Neon/Dexie (and Drive for heavy raster/PDF backgrounds) — strictly lazy-loaded as its own code-split chunk so `i3-3217U` / 4 GB RAM stays fast when not drawing.
+      - Engine spike required before coding: benchmark `tldraw` (check commercial/personal license terms), `Excalidraw` + custom charting/paint layer, vs `Konva`/Canvas2D + `perfect-freehand` + chart blocks.
   - Student modules rolled out incrementally (flag-gated):
     - *Wave 1:* Circular-to-Action Auto-Diff + Voice Dump, Timetable + 75% Attendance, Bunk Budget Simulator, Exam Mode, Follow-Up Radar.
     - *Wave 2:* Low-RAM Focus Mode, Weekly Sunday Review, Project Mastery / Interview Defense (`code-mentor`), Submission Readiness Pack.
