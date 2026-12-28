@@ -4,6 +4,7 @@ import { ProposalPlanSchema, newId, sanitizeMarkdownForExport } from '@triage/sh
 import type { ProposalPlan, SyncOp } from '@triage/shared';
 import type { Env } from '../env.ts';
 import { withPgClient } from '../db/client.ts';
+import { constantTimeEqual, sha256Hex } from '../auth/crypto.ts';
 import { requireAuth } from '../auth/routes.ts';
 import { PostgresSyncStore } from '../sync/postgres-store.ts';
 import { pushOps } from '../sync/engine.ts';
@@ -17,6 +18,7 @@ const PreviewRequestSchema = z.object({
 
 const ProposeRequestSchema = PreviewRequestSchema.extend({
   userConfirmedExternalSend: z.literal(true),
+  confirmedPreviewHash: z.string().regex(/^[a-f0-9]{64}$/),
 });
 
 function buildOutboundPreview(rawText: string, userPrompt: string): string {
@@ -120,8 +122,10 @@ aiRoutes.post('/preview', async (c) => {
   }
 
   const outboundPreview = buildOutboundPreview(parsed.data.rawText, parsed.data.userPrompt);
+  const previewHash = await sha256Hex(outboundPreview);
   return c.json({
     outboundPreview,
+    previewHash,
     externalProvider: c.env.GEMINI_API_KEY ? 'gemini-2.0-flash (free tier)' : 'local-deterministic',
     privacyNotice:
       'Free hosted LLMs may log or review prompts. Only confirm for public circulars or redacted text.',
@@ -145,6 +149,16 @@ aiRoutes.post('/propose', async (c) => {
   }
 
   const outboundPreview = buildOutboundPreview(parsed.data.rawText, parsed.data.userPrompt);
+  const actualHash = await sha256Hex(outboundPreview);
+  if (!(await constantTimeEqual(actualHash, parsed.data.confirmedPreviewHash))) {
+    return c.json(
+      {
+        error: 'PREVIEW_HASH_MISMATCH',
+        message: 'Text changed after preview confirmation. Review the updated preview and re-confirm.',
+      },
+      409
+    );
+  }
 
   let plan: ProposalPlan;
   let model = 'local-deterministic';
@@ -331,6 +345,18 @@ aiRoutes.post('/proposals/:id/execute', async (c) => {
       throw err;
     }
 
+    const failedOps = pushRes.results.filter((r) => r.status === 'conflict' || r.status === 'rejected');
+    if (failedOps.length > 0) {
+      await client.query(
+        `UPDATE ai_proposals SET status = 'partial_error', undo_snapshot_json = $2::jsonb WHERE id = $1`,
+        [proposalId, JSON.stringify({ createdEntities, previousSnapshots, failedOps })]
+      );
+      return {
+        error: 'PROPOSAL_PARTIAL_FAILURE' as const,
+        status: 409 as const,
+      };
+    }
+
     const undoSnapshot = { createdEntities, previousSnapshots };
     await client.query(
       `UPDATE ai_proposals
@@ -417,6 +443,13 @@ aiRoutes.post('/proposals/:id/undo', async (c) => {
       ops.length > 0
         ? await pushOps(store, { deviceId: `ai-undo:${proposalId}`, ops })
         : { results: [], highWaterSeq: (await store.getSyncMeta()).lastSeq, serverTime: nowIso };
+
+    const undoFailures = pushRes.results.filter(
+      (r) => r.status === 'conflict' || r.status === 'rejected'
+    );
+    if (undoFailures.length > 0) {
+      return { error: 'UNDO_PARTIAL_CONFLICT' as const, status: 409 as const };
+    }
 
     await client.query(
       `UPDATE ai_proposals SET status = 'undone', undone_at = now() WHERE id = $1`,

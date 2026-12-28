@@ -328,7 +328,7 @@ export async function seedDemoDataIfEmpty(): Promise<boolean> {
     await db.notes.bulkPut(SEED_NOTES);
     await db.items.bulkPut(SEED_ITEMS);
     await db.meta.put({ key: 'sampleDataSeeded', value: 'true' });
-    await db.meta.put({ key: 'lastSeq', value: '1042' });
+    await db.meta.put({ key: 'lastSeq', value: '0' });
   });
   return true;
 }

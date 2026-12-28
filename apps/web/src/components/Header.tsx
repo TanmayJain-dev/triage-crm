@@ -14,8 +14,16 @@ interface HeaderProps {
   onGoAttention: () => void;
 }
 
+function getDynamicTimelineHeader() {
+  const now = new Date();
+  const title = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const startOfYear = new Date(now.getFullYear(), 0, 1);
+  const week = Math.ceil(((now.getTime() - startOfYear.getTime()) / 86_400_000 + startOfYear.getDay() + 1) / 7);
+  return { title, subtitle: `Week ${week} · Local-first workspace` };
+}
+
 const VIEW_HEADERS: Record<NavView, { title: string; subtitle: string }> = {
-  timeline: { title: 'December 2026', subtitle: 'Week 52 · MAIT Sem 4 prep' },
+  timeline: getDynamicTimelineHeader(),
   attention: { title: 'Attention queue', subtitle: 'Conflicts, circulars, and active items' },
   notes: { title: 'Notes & PDF', subtitle: '1-way export to ObsidianVault/Triage' },
   projects: { title: 'Projects', subtitle: 'GitHub · Vercel · TJStats' },

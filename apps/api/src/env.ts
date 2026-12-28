@@ -20,5 +20,6 @@ export interface Env {
   TELEGRAM_WEBHOOK_SECRET?: string;
   GMAIL_WEBHOOK_SECRET?: string;
   ENCRYPTION_KEY_V1?: string;
+  BOOTSTRAP_SECRET?: string;
   GEMINI_API_KEY?: string;
 }

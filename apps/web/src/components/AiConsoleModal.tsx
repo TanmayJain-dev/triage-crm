@@ -26,28 +26,36 @@ export function AiConsoleModal({
   const [userPrompt, setUserPrompt] = useState('Extract deadlines, timeline milestone, and companion note.');
   const [stage, setStage] = useState<'preview' | 'proposed' | 'executing'>('preview');
   const [outboundPreview, setOutboundPreview] = useState('');
+  const [previewHash, setPreviewHash] = useState('');
   const [providerLabel, setProviderLabel] = useState('local-preview');
   const [confirmedPublic, setConfirmedPublic] = useState(false);
   const [proposalId, setProposalId] = useState<string | null>(null);
   const [plan, setPlan] = useState<ProposalPlan | null>(null);
   const [completedSteps, setCompletedSteps] = useState<number>(0);
+  const [execError, setExecError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setRawText(initialText || DEFAULT_SAMPLE_NOTICE);
     setStage('preview');
     setConfirmedPublic(false);
+    setPreviewHash('');
     setPlan(null);
     setProposalId(null);
     setCompletedSteps(0);
+    setExecError(null);
   }, [open, initialText]);
 
   useEffect(() => {
     if (!open || !rawText.trim()) return;
+    // CRITICAL PRIVACY FIX: reset confirmation whenever editable text or prompt changes
+    setConfirmedPublic(false);
+    setPreviewHash('');
     let active = true;
     void apiPreviewAi(rawText, userPrompt).then((res) => {
       if (!active) return;
       setOutboundPreview(res.outboundPreview);
+      setPreviewHash(res.previewHash);
       setProviderLabel(res.externalProvider);
     });
     return () => {
@@ -56,9 +64,10 @@ export function AiConsoleModal({
   }, [open, rawText, userPrompt]);
 
   const handleGenerateProposal = async () => {
-    if (!confirmedPublic) return;
+    if (!confirmedPublic || !previewHash) return;
+    setExecError(null);
 
-    const live = await apiProposeAi(rawText, userPrompt);
+    const live = await apiProposeAi(rawText, userPrompt, previewHash);
     if (live) {
       setProposalId(live.proposalId);
       setPlan(live.plan);
@@ -109,15 +118,25 @@ export function AiConsoleModal({
 
   const handleApprovePlan = async () => {
     if (!plan) return;
+    setExecError(null);
     setStage('executing');
     for (let i = 1; i <= plan.operations.length; i++) {
       await new Promise((r) => setTimeout(r, prefersReducedMotion ? 0 : 120));
       setCompletedSteps(i);
     }
     if (proposalId) {
-      await apiExecuteProposal(proposalId);
+      const ok = await apiExecuteProposal(proposalId);
+      if (!ok) {
+        setExecError('Server rejected execution. No duplicate local records were created.');
+        setStage('proposed');
+        return;
+      }
+      // Server executed atomically — tell parent to sync canonical state instead of double-creating!
+      await onCommitLocalPlan(plan, proposalId);
+      onClose();
+      return;
     }
-    await onCommitLocalPlan(plan, proposalId);
+    await onCommitLocalPlan(plan, null);
     onClose();
   };
 
@@ -285,10 +304,12 @@ export function AiConsoleModal({
                 borderTop: '1px solid rgba(255,255,255,0.09)',
               }}
             >
-              <div className="text-xs font-mono-num" style={{ color: '#949087' }}>
-                {stage === 'preview'
-                  ? '0 bytes sent until confirmed'
-                  : 'Zod schema valid · 0 attendees · 0 deletes'}
+              <div className="text-xs font-mono-num" style={{ color: execError ? '#e0706a' : '#949087' }}>
+                {execError
+                  ? execError
+                  : stage === 'preview'
+                    ? '0 bytes sent until confirmed'
+                    : 'Zod schema valid · 0 attendees · 0 deletes'}
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -302,7 +323,7 @@ export function AiConsoleModal({
                 {stage === 'preview' ? (
                   <button
                     type="button"
-                    disabled={!confirmedPublic || !rawText.trim()}
+                    disabled={!confirmedPublic || !previewHash || !rawText.trim()}
                     onClick={() => void handleGenerateProposal()}
                     className="h-8 px-3.5 rounded-[8px] text-xs font-medium ease-triage transition-opacity disabled:opacity-40 cursor-pointer"
                     style={{

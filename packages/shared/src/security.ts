@@ -21,7 +21,11 @@ export function sanitizeMarkdownForExport(input: string): string {
  * and codeblock escape sequences when fencing untrusted captured text.
  */
 export function fenceUntrustedText(raw: string): string {
-  const safe = raw.replace(/```/g, '~~~').replace(/<%/g, '< %').replace(/%>/g, '% >');
+  const safe = raw
+    .replace(/```/g, '\\`\\`\\`')
+    .replace(/~~~/g, '\\~\\~\\~')
+    .replace(/<%/g, '< %')
+    .replace(/%>/g, '% >');
   return ['~~~text', safe, '~~~'].join('\n');
 }
 

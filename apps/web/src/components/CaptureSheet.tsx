@@ -23,7 +23,9 @@ export function CaptureSheet({ open, onClose, onCreateItem }: CaptureSheetProps)
   const [bodyMd, setBodyMd] = useState('');
   const [bucket, setBucket] = useState<Bucket>('academic');
   const [kind, setKind] = useState<Exclude<ItemKind, 'conflict_review'>>('task');
-  const [dueDate, setDueDate] = useState('2026-12-31');
+  const [dueDate, setDueDate] = useState(() =>
+    new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10)
+  );
   const [isMilestone, setIsMilestone] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {

@@ -46,7 +46,19 @@ export function ProjectsView({ projects }: ProjectsViewProps) {
                 className="col-span-4 text-xs font-mono-num truncate pr-2"
                 style={{ color: 'var(--t-ink-3)' }}
               >
-                {repoLabel}
+                {project.repoUrl ? (
+                  <a
+                    href={project.repoUrl}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="hover:underline underline-offset-2"
+                    style={{ color: 'var(--t-ink-2)' }}
+                  >
+                    {repoLabel}
+                  </a>
+                ) : (
+                  repoLabel
+                )}
               </span>
               <span
                 className="col-span-2 text-xs font-mono-num capitalize"

@@ -23,6 +23,7 @@ const CSP_POLICY = [
   "script-src 'self' https://tjstats.vercel.app",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
+  "frame-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'self'",
   "frame-ancestors 'none'",
@@ -121,11 +122,21 @@ syncRoutes.post('/conflicts/:id/resolve', async (c) => {
   }
 
   const conflictId = c.req.param('id');
-  const result = await withPgClient(c.env, async (client) => {
-    const store = new PostgresSyncStore(client);
-    return resolveConflict(store, conflictId, parsed.data.resolution);
-  });
-  return c.json({ ok: true, ...result });
+  try {
+    const result = await withPgClient(c.env, async (client) => {
+      const store = new PostgresSyncStore(client);
+      return resolveConflict(store, conflictId, parsed.data.resolution);
+    });
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'CONFLICT_ALREADY_RESOLVED') {
+      return c.json({ error: 'CONFLICT_ALREADY_RESOLVED' }, 409);
+    }
+    if (err instanceof Error && err.message === 'CONFLICT_NOT_FOUND') {
+      return c.json({ error: 'CONFLICT_NOT_FOUND' }, 404);
+    }
+    throw err;
+  }
 });
 
 app.route('/api/sync', syncRoutes);

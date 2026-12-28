@@ -418,6 +418,9 @@ export async function resolveConflict(
     if (!conflictItem || conflictItem.data['kind'] !== 'conflict_review') {
       throw new Error('CONFLICT_NOT_FOUND');
     }
+    if (conflictItem.data['status'] === 'done' || conflictItem.deletedAt !== null) {
+      throw new Error('CONFLICT_ALREADY_RESOLVED');
+    }
 
     const details = conflictItem.data['conflictDetails'] as ConflictDetails | null;
     if (!details) {

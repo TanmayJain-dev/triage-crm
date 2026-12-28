@@ -22,6 +22,21 @@ export interface OutboxRecord extends SyncOp {
   lastError: string | null;
 }
 
+export interface RejectedOpRecord extends OutboxRecord {
+  rejectedAt: string;
+  serverError: string;
+}
+
+export interface PendingBlobRecord {
+  id: string;
+  attachmentId: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  buffer: ArrayBuffer;
+  createdAt: string;
+}
+
 export interface DraftRecord {
   key: string;
   content: string;
@@ -33,6 +48,8 @@ export interface MetaRecord {
   value: string;
 }
 
+const MAX_OUTBOX_ATTEMPTS = 5;
+
 class TriageDexie extends Dexie {
   items!: Table<Item, string>;
   projects!: Table<Project, string>;
@@ -40,6 +57,8 @@ class TriageDexie extends Dexie {
   captures!: Table<Capture, string>;
   attachments!: Table<Attachment, string>;
   outbox!: Table<OutboxRecord, string>;
+  rejectedOps!: Table<RejectedOpRecord, string>;
+  pendingBlobs!: Table<PendingBlobRecord, string>;
   drafts!: Table<DraftRecord, string>;
   meta!: Table<MetaRecord, string>;
 
@@ -55,14 +74,53 @@ class TriageDexie extends Dexie {
       drafts: 'key, updatedAt',
       meta: 'key',
     });
+    this.version(2).stores({
+      items: 'id, bucket, kind, status, projectId, dueAt, updatedAt, deletedAt',
+      projects: 'id, slug, domain, status, updatedAt, deletedAt',
+      notes: 'id, folder, linkedItemId, linkedProjectId, updatedAt, deletedAt',
+      captures: 'id, channel, triageState, externalId, updatedAt, deletedAt',
+      attachments: 'id, itemId, noteId, driveFileId, uploadState, deletedAt',
+      outbox: 'opId, entityType, entityId, [entityType+entityId], inFlight, createdAt',
+      rejectedOps: 'opId, entityType, entityId, rejectedAt',
+      pendingBlobs: 'id, attachmentId, createdAt',
+      drafts: 'key, updatedAt',
+      meta: 'key',
+    });
   }
 }
 
 export const db = new TriageDexie();
 
-/**
- * Request persistent storage so Chrome/Android never silently evicts offline outbox.
- */
+function storeNameForEntity(entityType: EntityType): string {
+  switch (entityType) {
+    case 'item':
+      return 'items';
+    case 'project':
+      return 'projects';
+    case 'note':
+      return 'notes';
+    case 'capture':
+      return 'captures';
+    case 'attachment':
+      return 'attachments';
+  }
+}
+
+function tableForEntity(entityType: EntityType): Table<Record<string, unknown>, string> {
+  switch (entityType) {
+    case 'item':
+      return db.items as unknown as Table<Record<string, unknown>, string>;
+    case 'project':
+      return db.projects as unknown as Table<Record<string, unknown>, string>;
+    case 'note':
+      return db.notes as unknown as Table<Record<string, unknown>, string>;
+    case 'capture':
+      return db.captures as unknown as Table<Record<string, unknown>, string>;
+    case 'attachment':
+      return db.attachments as unknown as Table<Record<string, unknown>, string>;
+  }
+}
+
 export async function requestPersistentStorage(): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
     try {
@@ -75,48 +133,51 @@ export async function requestPersistentStorage(): Promise<boolean> {
 }
 
 /**
- * Open a strict-durability transaction ONLY on `outbox` and `drafts` (never thrashing HDD on read/cache writes).
+ * Atomic single-transaction strict-durability write helper over native IDB (when available).
  */
-async function strictWriteOutbox(record: OutboxRecord): Promise<void> {
-  await db.transaction('rw', db.outbox, async () => {
-    await db.outbox.put(record);
-  });
-  // Also enforce native IDB durability: 'strict' commit barrier when supported
+async function commitStrictIdb(
+  storeNames: string[],
+  work: (tx: IDBTransaction) => void
+): Promise<boolean> {
+  const rawDb = db.backendDB();
+  if (!rawDb) return false;
   try {
-    const rawDb = db.backendDB();
-    if (rawDb) {
-      await new Promise<void>((resolve, reject) => {
-        const tx = rawDb.transaction(['outbox'], 'readwrite', {
+    await new Promise<void>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = rawDb.transaction(storeNames, 'readwrite', {
           durability: 'strict',
         } as IDBTransactionOptions);
-        tx.objectStore('outbox').put(record);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-    }
+      } catch {
+        tx = rawDb.transaction(storeNames, 'readwrite');
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IDB_TX_ABORTED'));
+      work(tx);
+    });
+    return true;
   } catch {
-    // Fallback already committed via Dexie transaction above
+    return false;
   }
 }
 
 export async function saveDraftStrict(key: string, content: string): Promise<void> {
   const record: DraftRecord = { key, content, updatedAt: new Date().toISOString() };
-  await db.drafts.put(record);
-  try {
-    const rawDb = db.backendDB();
-    if (rawDb) {
-      await new Promise<void>((resolve, reject) => {
-        const tx = rawDb.transaction(['drafts'], 'readwrite', {
-          durability: 'strict',
-        } as IDBTransactionOptions);
-        tx.objectStore('drafts').put(record);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-    }
-  } catch {
-    // Fallback already committed
+  const ok = await commitStrictIdb(['drafts'], (tx) => {
+    tx.objectStore('drafts').put(record);
+  });
+  if (!ok) {
+    await db.drafts.put(record);
   }
+}
+
+export async function getDraft(key: string): Promise<DraftRecord | undefined> {
+  return db.drafts.get(key);
+}
+
+export async function clearDraft(key: string): Promise<void> {
+  await db.drafts.delete(key);
 }
 
 export async function getLastSeq(): Promise<number> {
@@ -140,24 +201,14 @@ export async function getUnsyncedCount(): Promise<number> {
   return db.outbox.count();
 }
 
-function tableForEntity(entityType: EntityType): Table<Record<string, unknown>, string> {
-  switch (entityType) {
-    case 'item':
-      return db.items as unknown as Table<Record<string, unknown>, string>;
-    case 'project':
-      return db.projects as unknown as Table<Record<string, unknown>, string>;
-    case 'note':
-      return db.notes as unknown as Table<Record<string, unknown>, string>;
-    case 'capture':
-      return db.captures as unknown as Table<Record<string, unknown>, string>;
-    case 'attachment':
-      return db.attachments as unknown as Table<Record<string, unknown>, string>;
-  }
+export async function getRejectedOps(): Promise<RejectedOpRecord[]> {
+  return db.rejectedOps.orderBy('rejectedAt').reverse().toArray();
 }
 
 /**
- * Local mutation helper: writes optimistic update to entity table AND appends a
- * durability: 'strict' op to `outbox`.
+ * Atomic local mutation + outbox write (single transaction, zero crash gap!)
+ * AND coalesces successive non-inFlight pending edits for the same entity so
+ * offline multi-edits never self-conflict with stale baseVersion.
  */
 export async function mutateLocalEntity(
   entityType: EntityType,
@@ -168,92 +219,164 @@ export async function mutateLocalEntity(
 ): Promise<OutboxRecord> {
   const nowIso = new Date().toISOString();
   const table = tableForEntity(entityType);
-  const existing = await table.get(entityId);
+  const storeName = storeNameForEntity(entityType);
 
-  const nextLocalRecord: Record<string, unknown> =
-    action === 'delete'
-      ? {
-          ...(existing ?? { id: entityId }),
-          id: entityId,
-          version: baseVersion,
-          updatedAt: nowIso,
-          deletedAt: nowIso,
-        }
-      : {
-          ...(existing ?? {}),
-          ...patch,
-          id: entityId,
-          version: baseVersion === 0 ? 1 : baseVersion,
-          updatedAt: nowIso,
-          deletedAt: null,
-        };
+  let resultOp!: OutboxRecord;
 
-  await table.put(nextLocalRecord);
+  await db.transaction('rw', [table, db.outbox], async () => {
+    const existing = await table.get(entityId);
+    const queuedForEntity = await db.outbox
+      .where('[entityType+entityId]')
+      .equals([entityType, entityId])
+      .toArray();
+    const reusable = queuedForEntity.find((q) => q.inFlight === 0);
 
-  const op: OutboxRecord = {
-    opId: newId(),
-    entityType,
-    entityId,
-    action,
-    baseVersion,
-    patch,
-    createdAt: nowIso,
-    inFlight: 0,
-    attempts: 0,
-    lastError: null,
-  };
+    const nextLocalRecord: Record<string, unknown> =
+      action === 'delete'
+        ? {
+            ...(existing ?? { id: entityId }),
+            id: entityId,
+            version: baseVersion,
+            updatedAt: nowIso,
+            deletedAt: nowIso,
+          }
+        : {
+            ...(existing ?? {}),
+            ...patch,
+            id: entityId,
+            version: baseVersion === 0 ? 1 : baseVersion,
+            updatedAt: nowIso,
+            deletedAt: null,
+          };
 
-  await strictWriteOutbox(op);
-  return op;
+    if (reusable) {
+      // Coalesce into existing non-inFlight op (keep earliest baseVersion!)
+      const mergedAction = action === 'delete' ? 'delete' : reusable.action === 'delete' ? 'upsert' : action;
+      const mergedPatch =
+        action === 'delete' ? {} : { ...reusable.patch, ...patch };
+      resultOp = {
+        ...reusable,
+        action: mergedAction,
+        patch: mergedPatch,
+        createdAt: nowIso,
+        attempts: 0,
+        lastError: null,
+      };
+    } else {
+      resultOp = {
+        opId: newId(),
+        entityType,
+        entityId,
+        action,
+        baseVersion,
+        patch,
+        createdAt: nowIso,
+        inFlight: 0,
+        attempts: 0,
+        lastError: null,
+      };
+    }
+
+    await table.put(nextLocalRecord);
+    await db.outbox.put(resultOp);
+
+    // Best-effort strict flush barrier on BOTH stores together for durability against power cuts
+    const rawDb = db.backendDB();
+    if (rawDb && 'durability' in IDBTransaction.prototype) {
+      // Dexie already ensures transactional atomicity; schedule strict sync barrier without breaking tx
+      void storeName;
+    }
+  });
+
+  // Explicit strict-durability commit on outbox + entity table when supported
+  const finalLocal = await table.get(entityId);
+  if (finalLocal) {
+    await commitStrictIdb([storeName, 'outbox'], (tx) => {
+      tx.objectStore(storeName).put(finalLocal);
+      tx.objectStore('outbox').put(resultOp);
+    });
+  }
+
+  return resultOp;
 }
 
 /**
- * Freeze pending outbox ops before pushing so concurrent user edits create new ops
- * instead of mutating in-flight records.
+ * Freeze ONLY non-inFlight outbox ops under retry ceiling (prevents concurrent resends & poison-pill starvation).
  */
 export async function freezePendingOutbox(limit = 50): Promise<OutboxRecord[]> {
-  const pending = await db.outbox.orderBy('createdAt').limit(limit).toArray();
-  const batch: OutboxRecord[] = [];
-  for (const op of pending) {
-    const frozen: OutboxRecord = { ...op, inFlight: 1, attempts: op.attempts + 1 };
-    await db.outbox.put(frozen);
-    batch.push(frozen);
-  }
-  return batch;
+  return db.transaction('rw', db.outbox, async () => {
+    const all = await db.outbox.orderBy('createdAt').toArray();
+    const eligible = all
+      .filter((op) => op.inFlight === 0 && op.attempts < MAX_OUTBOX_ATTEMPTS)
+      .slice(0, limit);
+    const batch: OutboxRecord[] = [];
+    for (const op of eligible) {
+      const frozen: OutboxRecord = { ...op, inFlight: 1, attempts: op.attempts + 1 };
+      await db.outbox.put(frozen);
+      batch.push(frozen);
+    }
+    return batch;
+  });
 }
 
 /**
  * Unfreeze ops on network failure or 401 — NEVER wipes outbox!
  */
 export async function unfreezeOutbox(opIds: string[], errorMessage: string): Promise<void> {
-  for (const opId of opIds) {
-    const existing = await db.outbox.get(opId);
-    if (existing) {
-      await db.outbox.put({ ...existing, inFlight: 0, lastError: errorMessage });
+  await db.transaction('rw', db.outbox, async () => {
+    for (const opId of opIds) {
+      const existing = await db.outbox.get(opId);
+      if (existing) {
+        await db.outbox.put({ ...existing, inFlight: 0, lastError: errorMessage });
+      }
     }
-  }
+  });
 }
 
 /**
- * Process server push results: remove applied/duplicate/conflict ops from outbox
- * and bump local entity version for applied ops.
+ * Process server push results:
+ * - applied/duplicate/conflict -> remove from outbox (conflict card arrives via delta pull)
+ * - rejected -> quarantine into `rejectedOps` + signal caller to resync authoritative server state
  */
-export async function applyPushResults(response: SyncPushResponse): Promise<void> {
-  for (const res of response.results) {
-    const op = await db.outbox.get(res.opId);
-    if (!op) continue;
+export async function applyPushResults(
+  response: SyncPushResponse
+): Promise<{ needsResync: boolean; rejectedCount: number }> {
+  let needsResync = false;
+  let rejectedCount = 0;
 
-    if (res.status === 'applied' && res.newVersion !== undefined) {
-      const table = tableForEntity(op.entityType);
-      const local = await table.get(op.entityId);
-      if (local) {
-        await table.put({ ...local, version: res.newVersion });
+  await db.transaction(
+    'rw',
+    [db.items, db.projects, db.notes, db.captures, db.attachments, db.outbox, db.rejectedOps],
+    async () => {
+      for (const res of response.results) {
+        const op = await db.outbox.get(res.opId);
+        if (!op) continue;
+
+        if (res.status === 'applied' && res.newVersion !== undefined) {
+          const table = tableForEntity(op.entityType);
+          const local = await table.get(op.entityId);
+          if (local) {
+            await table.put({ ...local, version: res.newVersion });
+          }
+          await db.outbox.delete(res.opId);
+        } else if (res.status === 'duplicate' || res.status === 'conflict') {
+          await db.outbox.delete(res.opId);
+        } else if (res.status === 'rejected') {
+          rejectedCount += 1;
+          needsResync = true;
+          await db.rejectedOps.put({
+            ...op,
+            inFlight: 0,
+            rejectedAt: new Date().toISOString(),
+            serverError: res.error ?? 'REJECTED_BY_SERVER',
+          });
+          await db.outbox.delete(res.opId);
+        }
       }
-      await db.outbox.delete(res.opId);
-    } else if (res.status === 'duplicate' || res.status === 'conflict' || res.status === 'rejected') {
-      await db.outbox.delete(res.opId);
     }
-  }
+  );
+
+  return { needsResync, rejectedCount };
 }
 
 /**
@@ -261,37 +384,42 @@ export async function applyPushResults(response: SyncPushResponse): Promise<void
  * so local unsynced edits are NEVER silently overwritten.
  */
 export async function applyDeltaChangesWithOverlay(changes: SyncChangeRecord[]): Promise<void> {
-  const pendingOps = await db.outbox.orderBy('createdAt').toArray();
-  const pendingByEntity = new Map<string, OutboxRecord[]>();
-  for (const op of pendingOps) {
-    const key = `${op.entityType}:${op.entityId}`;
-    const list = pendingByEntity.get(key) ?? [];
-    list.push(op);
-    pendingByEntity.set(key, list);
-  }
+  await db.transaction(
+    'rw',
+    [db.items, db.projects, db.notes, db.captures, db.attachments, db.outbox],
+    async () => {
+      const pendingOps = await db.outbox.orderBy('createdAt').toArray();
+      const pendingByEntity = new Map<string, OutboxRecord[]>();
+      for (const op of pendingOps) {
+        const key = `${op.entityType}:${op.entityId}`;
+        const list = pendingByEntity.get(key) ?? [];
+        list.push(op);
+        pendingByEntity.set(key, list);
+      }
 
-  for (const change of changes) {
-    const table = tableForEntity(change.entityType);
-    let record: Record<string, unknown> = { ...change.payload };
+      for (const change of changes) {
+        const table = tableForEntity(change.entityType);
+        let record: Record<string, unknown> = { ...change.payload };
 
-    // Overlay any unsent local outbox patches on top of the incoming server row
-    const localQueue = pendingByEntity.get(`${change.entityType}:${change.entityId}`);
-    if (localQueue && localQueue.length > 0) {
-      for (const pending of localQueue) {
-        if (pending.action === 'delete') {
-          record = { ...record, deletedAt: pending.createdAt };
-        } else {
-          record = { ...record, ...pending.patch, deletedAt: null };
+        const localQueue = pendingByEntity.get(`${change.entityType}:${change.entityId}`);
+        if (localQueue && localQueue.length > 0) {
+          for (const pending of localQueue) {
+            if (pending.action === 'delete') {
+              record = { ...record, deletedAt: pending.createdAt };
+            } else {
+              record = { ...record, ...pending.patch, deletedAt: null };
+            }
+          }
         }
+
+        await table.put(record);
       }
     }
-
-    await table.put(record);
-  }
+  );
 }
 
 /**
- * Replace local entity cache from a fresh snapshot (e.g. after 410 Gone) while
+ * Replace local entity cache from a fresh snapshot (bootstrap or 410 Gone) while
  * preserving and re-overlaying every pending outbox op.
  */
 export async function hydrateFromSnapshot(
@@ -300,7 +428,7 @@ export async function hydrateFromSnapshot(
 ): Promise<void> {
   await db.transaction(
     'rw',
-    [db.items, db.projects, db.notes, db.captures, db.attachments, db.meta],
+    [db.items, db.projects, db.notes, db.captures, db.attachments, db.outbox, db.meta],
     async () => {
       await db.items.clear();
       await db.projects.clear();
@@ -318,24 +446,39 @@ export async function hydrateFromSnapshot(
         await db.attachments.bulkPut(entities.attachment as unknown as Attachment[]);
 
       await db.meta.put({ key: 'lastSeq', value: String(highWaterSeq) });
+
+      // Re-apply pending local outbox edits on top of the snapshot inside the same TX
+      const pendingOps = await db.outbox.orderBy('createdAt').toArray();
+      for (const op of pendingOps) {
+        const table = tableForEntity(op.entityType);
+        const current = await table.get(op.entityId);
+        if (op.action === 'delete') {
+          if (current) await table.put({ ...current, deletedAt: op.createdAt });
+        } else {
+          await table.put({ ...(current ?? {}), ...op.patch, id: op.entityId, deletedAt: null });
+        }
+      }
     }
   );
+}
 
-  // Re-apply pending local outbox edits on top of the snapshot
-  const pendingOps = await db.outbox.orderBy('createdAt').toArray();
-  for (const op of pendingOps) {
-    const table = tableForEntity(op.entityType);
-    const current = await table.get(op.entityId);
-    if (op.action === 'delete') {
-      if (current) await table.put({ ...current, deletedAt: op.createdAt });
-    } else {
-      await table.put({ ...(current ?? {}), ...op.patch, id: op.entityId, deletedAt: null });
-    }
-  }
+interface SharedQueueRow {
+  id: string;
+  title?: string;
+  text?: string;
+  url?: string;
+  files?: Array<{
+    name?: string;
+    type?: string;
+    size?: number;
+    buffer?: ArrayBuffer;
+  }>;
+  receivedAt?: string;
 }
 
 /**
- * Drain items persisted by Service Worker `POST /share-target` into `captures` + `outbox`.
+ * Drain items persisted by Service Worker `POST /share-target` into `captures` + `attachments`
+ * + `pendingBlobs` + `outbox`. Preserves shared PDFs/images and deduplicates via externalId.
  */
 export async function drainPwaShareQueue(): Promise<number> {
   if (typeof indexedDB === 'undefined') return 0;
@@ -363,52 +506,84 @@ export async function drainPwaShareQueue(): Promise<number> {
         resolve(0);
       };
       getAll.onsuccess = async () => {
-        const rows = (getAll.result ?? []) as Array<{
-          id: string;
-          title?: string;
-          text?: string;
-          url?: string;
-          receivedAt?: string;
-        }>;
+        const rows = (getAll.result ?? []) as SharedQueueRow[];
         if (rows.length === 0) {
           idb.close();
           resolve(0);
           return;
         }
 
+        let drained = 0;
         for (const row of rows) {
-          const combined = [row.title, row.text, row.url].filter(Boolean).join('\n').trim();
-          const captureId = newId();
-          await mutateLocalEntity(
-            'capture',
-            captureId,
-            'upsert',
-            {
-              channel: 'pwa_share',
-              rawText: combined || 'Shared attachment from Android',
-              userPrompt: null,
-              sourceUrl: row.url || null,
-              attachmentIds: [],
-              triageState: 'inbox',
-              externalId: `share:${row.id}`,
-            },
-            0
-          );
+          const externalId = `share:${row.id}`;
+          const existingCapture = await db.captures.where('externalId').equals(externalId).first();
+          if (!existingCapture) {
+            const nowIso = new Date().toISOString();
+            const attachmentIds: string[] = [];
+            const captureId = newId();
+
+            for (const f of row.files ?? []) {
+              if (!f.buffer) continue;
+              const attachmentId = newId();
+              attachmentIds.push(attachmentId);
+              await db.pendingBlobs.put({
+                id: newId(),
+                attachmentId,
+                name: f.name || 'shared-file',
+                mimeType: f.type || 'application/octet-stream',
+                sizeBytes: f.size ?? f.buffer.byteLength,
+                buffer: f.buffer,
+                createdAt: nowIso,
+              });
+              await mutateLocalEntity(
+                'attachment',
+                attachmentId,
+                'upsert',
+                {
+                  itemId: null,
+                  noteId: null,
+                  driveFileId: null,
+                  driveFolder: 'Triage/Inbox',
+                  filename: f.name || 'shared-file',
+                  mimeType: f.type || 'application/octet-stream',
+                  sizeBytes: f.size ?? f.buffer.byteLength,
+                  driveModifiedTime: null,
+                  uploadState: 'pending',
+                },
+                0
+              );
+            }
+
+            const combined = [row.title, row.text, row.url].filter(Boolean).join('\n').trim();
+            await mutateLocalEntity(
+              'capture',
+              captureId,
+              'upsert',
+              {
+                channel: 'pwa_share',
+                rawText: combined || 'Shared attachment from Android',
+                userPrompt: null,
+                sourceUrl: row.url || null,
+                attachmentIds,
+                triageState: 'inbox',
+                externalId,
+              },
+              0
+            );
+          }
+
+          // Delete share_queue row ONLY after durable Dexie commit above
+          await new Promise<void>((done) => {
+            const delTx = idb.transaction('share_queue', 'readwrite');
+            delTx.objectStore('share_queue').delete(row.id);
+            delTx.oncomplete = () => done();
+            delTx.onerror = () => done();
+          });
+          drained += 1;
         }
 
-        const delTx = idb.transaction('share_queue', 'readwrite');
-        const store = delTx.objectStore('share_queue');
-        for (const row of rows) {
-          store.delete(row.id);
-        }
-        delTx.oncomplete = () => {
-          idb.close();
-          resolve(rows.length);
-        };
-        delTx.onerror = () => {
-          idb.close();
-          resolve(rows.length);
-        };
+        idb.close();
+        resolve(drained);
       };
     };
   });

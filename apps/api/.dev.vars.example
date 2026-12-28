@@ -8,5 +8,7 @@ TELEGRAM_ALLOWED_USER_ID=0
 TELEGRAM_WEBHOOK_SECRET=replace-with-random-256-bit-hex
 GMAIL_WEBHOOK_SECRET=replace-with-random-256-bit-hex
 ENCRYPTION_KEY_V1=replace-with-32-byte-base64-key
+# Required for first-ever passkey enrollment (rotate or delete after enrolling!)
+BOOTSTRAP_SECRET=replace-with-random-256-bit-hex
 # Optional opt-in AI (public notices / redacted text ONLY on free tier!)
 GEMINI_API_KEY=

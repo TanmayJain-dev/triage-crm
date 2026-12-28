@@ -5,7 +5,6 @@ import type { Env } from '../env.ts';
 import { withPgClient } from '../db/client.ts';
 import { constantTimeEqual } from '../auth/crypto.ts';
 import { PostgresSyncStore } from '../sync/postgres-store.ts';
-import { pushOps } from '../sync/engine.ts';
 
 const GmailImportPayloadSchema = z.object({
   messageId: z.string().min(1).max(200),
@@ -64,50 +63,52 @@ gmailWebhookRoutes.post('/', async (c) => {
   ].join('\n');
 
   const result = await withPgClient(c.env, async (client) => {
-    const dedup = await client.query(
-      'INSERT INTO gmail_imports (message_id) VALUES ($1) ON CONFLICT (message_id) DO NOTHING',
-      [data.messageId]
-    );
-    if ((dedup.rowCount ?? 0) === 0) {
-      return { duplicate: true };
-    }
-
     const store = new PostgresSyncStore(client);
     const captureId = newId();
     const nowIso = new Date().toISOString();
 
-    try {
-      await pushOps(store, {
-        deviceId: 'webhook-gmail',
-        ops: [
-          {
-            opId: newId(),
-            entityType: 'capture',
-            entityId: captureId,
-            action: 'upsert',
-            baseVersion: 0,
-            patch: {
-              channel: 'gmail',
-              rawText,
-              userPrompt: null,
-              sourceUrl: data.permalink ?? null,
-              attachmentIds: [],
-              triageState: 'inbox',
-              externalId: `gmail:${data.messageId}`,
-            },
-            createdAt: nowIso,
-          },
-        ],
-      });
-    } catch (err) {
-      // Release dedup key so Apps Script retries on transient failure
-      await client
-        .query('DELETE FROM gmail_imports WHERE message_id = $1', [data.messageId])
-        .catch(() => {});
-      throw err;
-    }
+    return store.withSyncTx(async (tx) => {
+      // Atomic dedup + capture creation in ONE Postgres transaction (zero crash-drop window)
+      const dedup = await client.query(
+        'INSERT INTO gmail_imports (message_id) VALUES ($1) ON CONFLICT (message_id) DO NOTHING',
+        [data.messageId]
+      );
+      if ((dedup.rowCount ?? 0) === 0) {
+        return { duplicate: true };
+      }
 
-    return { duplicate: false, captureId };
+      const seq = await tx.nextSeq();
+      const payload: Record<string, unknown> = {
+        id: captureId,
+        version: 1,
+        updatedAt: nowIso,
+        deletedAt: null,
+        channel: 'gmail',
+        rawText,
+        userPrompt: null,
+        sourceUrl: data.permalink ?? null,
+        attachmentIds: [],
+        triageState: 'inbox',
+        externalId: `gmail:${data.messageId}`,
+      };
+      await tx.insertEntity({
+        id: captureId,
+        entityType: 'capture',
+        version: 1,
+        updatedAt: nowIso,
+        deletedAt: null,
+        data: payload,
+      });
+      await tx.appendChange({
+        seq,
+        entityType: 'capture',
+        entityId: captureId,
+        op: 'upsert',
+        payload,
+        createdAt: nowIso,
+      });
+      return { duplicate: false, captureId };
+    });
   });
 
   return c.json({ ok: true, ...result });

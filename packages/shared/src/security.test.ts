@@ -18,12 +18,13 @@ describe('shared security & schema guardrails', () => {
     expect(out).toContain('[removed-html]');
   });
 
-  it('fences untrusted captured text against Dataview/Templater breakout', () => {
-    const raw = '```js\nalert(1)\n```\n<% tp.system.exec("id") %>';
+  it('fences untrusted captured text against Dataview/Templater and tilde breakout', () => {
+    const raw = '```js\nalert(1)\n```\n~~~\n<% tp.system.exec("id") %>';
     const fenced = fenceUntrustedText(raw);
     expect(fenced.startsWith('~~~text\n')).toBe(true);
     expect(fenced.endsWith('\n~~~')).toBe(true);
     expect(fenced).not.toContain('```');
+    expect(fenced).not.toContain('\n~~~\n');
     expect(fenced).not.toContain('<%');
   });
 

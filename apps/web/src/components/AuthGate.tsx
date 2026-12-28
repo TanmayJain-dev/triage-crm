@@ -18,6 +18,7 @@ export function AuthGate({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recoveryCode, setRecoveryCode] = useState('');
+  const [bootstrapSecret, setBootstrapSecret] = useState('');
   const [showRecovery, setShowRecovery] = useState(false);
   const [issuedCodes, setIssuedCodes] = useState<string[] | null>(null);
 
@@ -55,17 +56,23 @@ export function AuthGate({
       const optRes = await fetch('/api/auth/register/options', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Bootstrap-Secret': bootstrapSecret.trim(),
+        },
         body: JSON.stringify({ label: 'Primary passkey' }),
       });
-      if (!optRes.ok) throw new Error('Registration is closed or unavailable');
+      if (!optRes.ok) throw new Error('Registration closed or invalid bootstrap secret');
       const options = await optRes.json();
       const attestation = await startRegistration({ optionsJSON: options });
 
       const verRes = await fetch('/api/auth/register/verify', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Bootstrap-Secret': bootstrapSecret.trim(),
+        },
         body: JSON.stringify({ response: attestation, label: 'Primary passkey' }),
       });
       if (!verRes.ok) throw new Error('Passkey enrollment failed');
@@ -146,16 +153,30 @@ export function AuthGate({
         ) : (
           <div className="space-y-3">
             {registrationOpen ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleFirstEnrollment()}
-                className="w-full h-10 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer"
-                style={{ background: 'var(--t-accent)', color: 'var(--t-accent-ink)' }}
-              >
-                <Fingerprint size={16} strokeWidth={1.5} />
-                <span>{busy ? 'Enrolling...' : 'Enroll owner passkey (closes registration)'}</span>
-              </button>
+              <div className="space-y-2">
+                <input
+                  type="password"
+                  placeholder="Deployment BOOTSTRAP_SECRET"
+                  value={bootstrapSecret}
+                  onChange={(e) => setBootstrapSecret(e.target.value)}
+                  className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num"
+                  style={{
+                    background: 'var(--t-surface)',
+                    border: '1px solid var(--t-line-strong)',
+                    color: 'var(--t-ink-1)',
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={busy || !bootstrapSecret.trim()}
+                  onClick={() => void handleFirstEnrollment()}
+                  className="w-full h-10 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-40"
+                  style={{ background: 'var(--t-accent)', color: 'var(--t-accent-ink)' }}
+                >
+                  <Fingerprint size={16} strokeWidth={1.5} />
+                  <span>{busy ? 'Enrolling...' : 'Enroll owner passkey (closes registration)'}</span>
+                </button>
+              </div>
             ) : (
               <button
                 type="button"

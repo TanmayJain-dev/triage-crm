@@ -4,7 +4,6 @@ import type { Env } from '../env.ts';
 import { withPgClient } from '../db/client.ts';
 import { constantTimeEqual } from '../auth/crypto.ts';
 import { PostgresSyncStore } from '../sync/postgres-store.ts';
-import { pushOps } from '../sync/engine.ts';
 
 interface TelegramUpdate {
   update_id: number;
@@ -56,50 +55,52 @@ telegramWebhookRoutes.post('/', async (c) => {
   }
 
   const result = await withPgClient(c.env, async (client) => {
-    const dedup = await client.query(
-      'INSERT INTO telegram_updates (update_id) VALUES ($1) ON CONFLICT (update_id) DO NOTHING',
-      [update.update_id]
-    );
-    if ((dedup.rowCount ?? 0) === 0) {
-      return { duplicate: true };
-    }
-
     const store = new PostgresSyncStore(client);
     const captureId = newId();
     const nowIso = new Date().toISOString();
 
-    try {
-      await pushOps(store, {
-        deviceId: 'webhook-telegram',
-        ops: [
-          {
-            opId: newId(),
-            entityType: 'capture',
-            entityId: captureId,
-            action: 'upsert',
-            baseVersion: 0,
-            patch: {
-              channel: 'telegram',
-              rawText,
-              userPrompt: null,
-              sourceUrl: null,
-              attachmentIds: [],
-              triageState: 'inbox',
-              externalId: `tg:${update.update_id}`,
-            },
-            createdAt: nowIso,
-          },
-        ],
-      });
-    } catch (err) {
-      // Release dedup key so Telegram retries after transient DB errors instead of dropping data
-      await client
-        .query('DELETE FROM telegram_updates WHERE update_id = $1', [update.update_id])
-        .catch(() => {});
-      throw err;
-    }
+    return store.withSyncTx(async (tx) => {
+      // Atomic dedup + capture creation in ONE Postgres transaction (zero crash-drop window)
+      const dedup = await client.query(
+        'INSERT INTO telegram_updates (update_id) VALUES ($1) ON CONFLICT (update_id) DO NOTHING',
+        [update.update_id]
+      );
+      if ((dedup.rowCount ?? 0) === 0) {
+        return { duplicate: true };
+      }
 
-    return { duplicate: false, captureId };
+      const seq = await tx.nextSeq();
+      const payload: Record<string, unknown> = {
+        id: captureId,
+        version: 1,
+        updatedAt: nowIso,
+        deletedAt: null,
+        channel: 'telegram',
+        rawText,
+        userPrompt: null,
+        sourceUrl: null,
+        attachmentIds: [],
+        triageState: 'inbox',
+        externalId: `tg:${update.update_id}`,
+      };
+      await tx.insertEntity({
+        id: captureId,
+        entityType: 'capture',
+        version: 1,
+        updatedAt: nowIso,
+        deletedAt: null,
+        data: payload,
+      });
+      await tx.appendChange({
+        seq,
+        entityType: 'capture',
+        entityId: captureId,
+        op: 'upsert',
+        payload,
+        createdAt: nowIso,
+      });
+      return { duplicate: false, captureId };
+    });
   });
 
   return c.json({ ok: true, ...result });

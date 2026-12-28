@@ -16,20 +16,25 @@ set -euo pipefail
 BACKUP_DIR="${BACKUP_DIR:-$HOME/Backups/triage}"
 TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_FILE="${BACKUP_DIR}/triage-${TIMESTAMP}.sql.gz.age"
+TMP_FILE="${OUT_FILE}.tmp.$$"
 
 mkdir -p "${BACKUP_DIR}"
 umask 077
+trap 'rm -f "${TMP_FILE}"' EXIT
 
 echo "[triage-backup] Starting pg_dump | gzip | age -> ${OUT_FILE}"
 pg_dump --no-owner --no-privileges --format=plain "${NEON_RO_DATABASE_URL}" \
   | gzip -9 \
-  | age -r "${AGE_RECIPIENT}" -o "${OUT_FILE}"
+  | age -r "${AGE_RECIPIENT}" -o "${TMP_FILE}"
 
-SIZE_BYTES="$(wc -c < "${OUT_FILE}")"
+SIZE_BYTES="$(wc -c < "${TMP_FILE}")"
 if [ "${SIZE_BYTES}" -lt 64 ]; then
   echo "[triage-backup] ERROR: Backup file unexpectedly tiny (${SIZE_BYTES} bytes)" >&2
   exit 1
 fi
+
+mv -f "${TMP_FILE}" "${OUT_FILE}"
+trap - EXIT
 
 echo "[triage-backup] Done (${SIZE_BYTES} bytes): ${OUT_FILE}"
 echo "[triage-backup] Next step: copy ${OUT_FILE} to offline USB drive (and optional encrypted Drive folder)."

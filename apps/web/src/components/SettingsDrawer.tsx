@@ -5,7 +5,7 @@ import { clearDriveAccessToken, hasValidDriveToken, setDriveAccessToken } from '
 interface SettingsDrawerProps {
   open: boolean;
   theme: 'obsidian' | 'paper';
-  mode: 'live' | 'demo';
+  mode: 'live' | 'demo' | 'offline';
   lastSeq: number;
   unsyncedCount: number;
   storagePersisted: boolean;
@@ -94,7 +94,13 @@ export function SettingsDrawer({
             >
               <div className="flex justify-between">
                 <span style={{ color: '#949087' }}>Backend mode</span>
-                <span>{mode === 'live' ? 'Cloudflare + Neon' : 'Local demo mode'}</span>
+                <span>
+                  {mode === 'live'
+                    ? 'Cloudflare + Neon'
+                    : mode === 'offline'
+                      ? 'Backend unreachable (offline)'
+                      : 'Local demo mode'}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span style={{ color: '#949087' }}>Sync cursor</span>

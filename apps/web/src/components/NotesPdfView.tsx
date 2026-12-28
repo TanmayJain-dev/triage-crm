@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Download, FileText, Plus, Save, Upload } from 'lucide-react';
 import type { Note } from '@triage/shared';
-import { saveDraftStrict } from '../db/dexie.ts';
+import { clearDraft, getDraft, saveDraftStrict } from '../db/dexie.ts';
 
 interface NotesPdfViewProps {
   notes: Note[];
@@ -26,13 +26,28 @@ export function NotesPdfView({
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   const [pdfFilename, setPdfFilename] = useState<string>('MAIT-Sem4-Datesheet.pdf');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [draftRestored, setDraftRestored] = useState(false);
 
   useEffect(() => {
-    if (selectedNote) {
-      setSelectedNoteId(selectedNote.id);
-      setDraftTitle(selectedNote.title);
-      setDraftBody(selectedNote.bodyMd);
-    }
+    if (!selectedNote) return;
+    let active = true;
+    setSelectedNoteId(selectedNote.id);
+    void Promise.all([
+      getDraft(`note:${selectedNote.id}:title`),
+      getDraft(`note:${selectedNote.id}:body`),
+    ]).then(([tDraft, bDraft]) => {
+      if (!active) return;
+      const hasDraft = Boolean(
+        (tDraft && tDraft.content !== selectedNote.title) ||
+          (bDraft && bDraft.content !== selectedNote.bodyMd)
+      );
+      setDraftTitle(tDraft?.content ?? selectedNote.title);
+      setDraftBody(bDraft?.content ?? selectedNote.bodyMd);
+      setDraftRestored(hasDraft);
+    });
+    return () => {
+      active = false;
+    };
   }, [selectedNote?.id]);
 
   useEffect(() => {
@@ -55,6 +70,9 @@ export function NotesPdfView({
       title: draftTitle.trim() || selectedNote.title,
       bodyMd: draftBody,
     });
+    void clearDraft(`note:${selectedNote.id}:title`);
+    void clearDraft(`note:${selectedNote.id}:body`);
+    setDraftRestored(false);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 1600);
   };
@@ -158,7 +176,11 @@ export function NotesPdfView({
 
             <div className="flex items-center justify-between">
               <span className="text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                {savedNotice ? 'Queued in strict outbox' : 'Autosaved to strict drafts'}
+                {savedNotice
+                  ? 'Queued in strict outbox'
+                  : draftRestored
+                    ? 'Recovered unsaved draft from strict IDB'
+                    : 'Autosaved to strict drafts'}
               </span>
               <button
                 type="button"

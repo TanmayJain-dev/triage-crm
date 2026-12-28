@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { InMemorySyncStore } from './memory-store.ts';
-import { pullChanges, pushOps } from './engine.ts';
+import { pullChanges, pushOps, resolveConflict } from './engine.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -220,5 +220,57 @@ describe('delta-sync engine (optimistic version + monotonic seq + conflict cards
 
     store.setGcWatermark(3);
     await expect(pullChanges(store, 2, 10)).rejects.toThrow('FULL_RESYNC_REQUIRED');
+  });
+
+  it('rejects resolving an already-resolved conflict_review card', async () => {
+    const store = new InMemorySyncStore();
+    const noteId = id(700);
+    await pushOps(store, {
+      deviceId: 'laptop',
+      ops: [
+        {
+          opId: id(701),
+          entityType: 'note',
+          entityId: noteId,
+          action: 'upsert',
+          baseVersion: 0,
+          patch: { title: 'Note', folder: 'General', bodyMd: 'v1' },
+          createdAt: '2026-12-28T16:00:00.000Z',
+        },
+      ],
+    });
+    await pushOps(store, {
+      deviceId: 'laptop',
+      ops: [
+        {
+          opId: id(702),
+          entityType: 'note',
+          entityId: noteId,
+          action: 'upsert',
+          baseVersion: 1,
+          patch: { bodyMd: 'v2' },
+          createdAt: '2026-12-28T16:01:00.000Z',
+        },
+      ],
+    });
+    const conflictPush = await pushOps(store, {
+      deviceId: 'phone',
+      ops: [
+        {
+          opId: id(703),
+          entityType: 'note',
+          entityId: noteId,
+          action: 'upsert',
+          baseVersion: 1,
+          patch: { bodyMd: 'phone edit' },
+          createdAt: '2026-12-28T16:02:00.000Z',
+        },
+      ],
+    });
+    const conflictId = conflictPush.results[0]!.conflictItemId!;
+    await resolveConflict(store, conflictId, 'keep_both');
+    await expect(resolveConflict(store, conflictId, 'keep_both')).rejects.toThrow(
+      'CONFLICT_ALREADY_RESOLVED'
+    );
   });
 });

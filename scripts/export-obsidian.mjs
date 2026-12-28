@@ -12,13 +12,16 @@
 import { createHash } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const REMOTE_MD_IMAGE_RE = /!\[([^\]]*)\]\(\s*https?:\/\/[^)]+\)/gi;
 const RAW_HTML_TAG_RE =
@@ -33,7 +36,8 @@ function sanitizeMarkdownForExport(input) {
 
 function fenceUntrustedText(raw) {
   const safe = String(raw ?? '')
-    .replace(/```/g, '~~~')
+    .replace(/```/g, '\\`\\`\\`')
+    .replace(/~~~/g, '\\~\\~\\~')
     .replace(/<%/g, '< %')
     .replace(/%>/g, '% >');
   return ['~~~text', safe, '~~~'].join('\n');
@@ -70,7 +74,7 @@ function sha256Hex(content) {
 }
 
 function assertInsideRoot(rootDir, targetPath) {
-  const resolvedRoot = resolve(rootDir);
+  const resolvedRoot = realpathSync(resolve(rootDir));
   const resolvedTarget = resolve(targetPath);
   if (
     resolvedTarget !== resolvedRoot &&
@@ -78,7 +82,25 @@ function assertInsideRoot(rootDir, targetPath) {
   ) {
     throw new Error(`Refusing to write outside Triage root: ${resolvedTarget}`);
   }
+  // Reject symlink escape on parent directory or existing target file
+  const parentDir = dirname(resolvedTarget);
+  if (existsSync(parentDir)) {
+    const realParent = realpathSync(parentDir);
+    if (realParent !== resolvedRoot && !realParent.startsWith(resolvedRoot + sep)) {
+      throw new Error(`Refusing to follow symlink outside Triage root: ${parentDir}`);
+    }
+  }
+  if (existsSync(resolvedTarget) && lstatSync(resolvedTarget).isSymbolicLink()) {
+    throw new Error(`Refusing to overwrite symlink inside Triage root: ${resolvedTarget}`);
+  }
   return resolvedTarget;
+}
+
+function hashCanonicalNote(markdown) {
+  // Hash full normalized document including frontmatter (excluding the triage_hash line itself)
+  const normalized = normalizeForHash(markdown);
+  const withoutHashLine = normalized.replace(/^triage_hash:.*\n/m, '');
+  return sha256Hex(withoutHashLine);
 }
 
 function extractFrontmatterHash(markdown) {
@@ -96,30 +118,35 @@ function extractFrontmatterHash(markdown) {
 
 function buildSafeBody(note) {
   const sanitized = sanitizeMarkdownForExport(note.bodyMd ?? '');
-  // Fence untrusted/Templater/Dataview sequences if present or if note is untrusted
+  const safeTitle = sanitizeMarkdownForExport(String(note.title ?? 'Untitled'))
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
   const hasTemplateOrDataview =
-    /<%|%>|```dataview|\bdataviewjs\b|\b=\s*this\./i.test(sanitized);
+    /<%|%>|```dataview|~~~|\bdataviewjs\b|\b=\s*this\./i.test(sanitized);
   const bodyContent = hasTemplateOrDataview
     ? fenceUntrustedText(sanitized)
     : sanitized.replace(/<%/g, '< %').replace(/%>/g, '% >');
 
-  return `# ${String(note.title ?? 'Untitled').replace(/[\r\n]+/g, ' ').trim()}\n\n${bodyContent.trimEnd()}\n`;
+  return `# ${safeTitle}\n\n${bodyContent.trimEnd()}\n`;
 }
 
 function renderNoteMarkdown(note) {
   const body = buildSafeBody(note);
-  const hash = sha256Hex(body);
-  const frontmatter = [
+  const frontmatterWithoutHash = [
     '---',
     `triage_id: ${yamlQuote(note.id)}`,
     `title: ${yamlQuote(note.title)}`,
     `folder: ${yamlQuote(note.folder ?? 'General')}`,
     `version: ${Number(note.version ?? 1)}`,
     `updated_at: ${yamlQuote(note.updatedAt ?? new Date().toISOString())}`,
-    `triage_hash: ${yamlQuote(hash)}`,
     '---',
     '',
   ].join('\n');
+  const hash = hashCanonicalNote(frontmatterWithoutHash + body);
+  const frontmatter = frontmatterWithoutHash.replace(
+    '---\n',
+    `---\ntriage_hash: ${yamlQuote(hash)}\n`
+  );
 
   return { markdown: frontmatter + body, hash, body };
 }
@@ -181,12 +208,13 @@ export function exportNotesToVault(vaultRoot, notes) {
 
     if (existsSync(targetPath)) {
       const existingRaw = readFileSync(targetPath, 'utf8');
-      const { hash: storedHash, body: existingBody } = extractFrontmatterHash(existingRaw);
-      const currentBodyHash = sha256Hex(existingBody);
+      const { hash: storedHash } = extractFrontmatterHash(existingRaw);
+      const currentFullHash = hashCanonicalNote(existingRaw);
 
-      if (storedHash && currentBodyHash !== storedHash) {
-        // Manual edit detected in Obsidian: NEVER overwrite; write .conflict.md
-        const conflictFilename = `${safeTitle}-${shortId}.conflict.md`;
+      if (!storedHash || currentFullHash !== storedHash) {
+        // Missing triage_hash OR manual edit to frontmatter/body: NEVER overwrite existing file!
+        const conflictStamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const conflictFilename = `${safeTitle}-${shortId}.conflict-${conflictStamp}.md`;
         const conflictPath = assertInsideRoot(triageRoot, join(folderDir, conflictFilename));
         atomicWriteFile(tmpDir, conflictPath, markdown);
         result.conflicts += 1;
@@ -194,7 +222,7 @@ export function exportNotesToVault(vaultRoot, notes) {
         continue;
       }
 
-      if (storedHash && storedHash === hash) {
+      if (storedHash === hash) {
         result.skipped += 1;
         result.paths.push(targetPath);
         continue;
@@ -222,11 +250,11 @@ function parseCliArgs(argv) {
   return args;
 }
 
-// CLI entry point
+// CLI entry point (Windows & space-safe via fileURLToPath)
 const isDirectRun =
   typeof process !== 'undefined' &&
   process.argv[1] &&
-  resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
 if (isDirectRun) {
   const { vault, input } = parseCliArgs(process.argv.slice(2));

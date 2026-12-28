@@ -116,19 +116,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for static app shell
+  // Stale-while-revalidate for static app shell (waitUntil prevents SW termination mid-update)
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)
         .then((res) => {
           if (res.ok && url.origin === self.location.origin) {
             const copy = res.clone();
-            caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy));
+            const putPromise = caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy));
+            event.waitUntil(putPromise);
           }
           return res;
         })
         .catch(() => cached || caches.match('/index.html'));
-      return cached || networkFetch;
+      if (cached) {
+        event.waitUntil(networkFetch.catch(() => {}));
+        return cached;
+      }
+      return networkFetch;
     })
   );
 });

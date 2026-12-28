@@ -7,7 +7,7 @@ import type {
 } from '@triage/shared';
 
 export interface AuthStatus {
-  mode: 'live' | 'demo';
+  mode: 'live' | 'demo' | 'offline';
   authenticated: boolean;
   registrationOpen: boolean;
   owner?: string;
@@ -18,6 +18,12 @@ export async function checkApiHealthAndAuth(): Promise<AuthStatus> {
   try {
     const healthRes = await fetch('/api/health', { credentials: 'include' });
     if (!healthRes.ok) {
+      // Backend error/outage != intentional demo mode!
+      return { mode: 'offline', authenticated: false, registrationOpen: false };
+    }
+    const contentType = healthRes.headers.get('content-type') ?? '';
+    if (!contentType.includes('application/json')) {
+      // Pure Vite dev/static preview without API proxy
       return { mode: 'demo', authenticated: true, registrationOpen: false };
     }
     const health = (await healthRes.json()) as { dbBound?: boolean };
@@ -44,7 +50,7 @@ export async function checkApiHealthAndAuth(): Promise<AuthStatus> {
       registrationOpen: Boolean(errData.registrationOpen),
     };
   } catch {
-    return { mode: 'demo', authenticated: true, registrationOpen: false };
+    return { mode: 'offline', authenticated: false, registrationOpen: false };
   }
 }
 
@@ -106,10 +112,20 @@ export async function apiResolveConflict(
   return res.ok;
 }
 
+async function localSha256Hex(input: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function apiPreviewAi(
   rawText: string,
   userPrompt: string
-): Promise<{ outboundPreview: string; externalProvider: string; privacyNotice: string }> {
+): Promise<{
+  outboundPreview: string;
+  previewHash: string;
+  externalProvider: string;
+  privacyNotice: string;
+}> {
   try {
     const res = await fetch('/api/ai/preview', {
       method: 'POST',
@@ -120,6 +136,7 @@ export async function apiPreviewAi(
     if (res.ok) {
       return (await res.json()) as {
         outboundPreview: string;
+        previewHash: string;
         externalProvider: string;
         privacyNotice: string;
       };
@@ -127,13 +144,15 @@ export async function apiPreviewAi(
   } catch {
     // fallback to local preview in demo mode
   }
+  const outboundPreview = [
+    'SYSTEM: You are Triage, a strict single-user personal planner.',
+    `USER PROMPT: ${userPrompt}`,
+    '---',
+    rawText.trim(),
+  ].join('\n');
   return {
-    outboundPreview: [
-      'SYSTEM: You are Triage, a strict single-user personal planner.',
-      `USER PROMPT: ${userPrompt}`,
-      '---',
-      rawText.trim(),
-    ].join('\n'),
+    outboundPreview,
+    previewHash: await localSha256Hex(outboundPreview),
     externalProvider: 'local-demo-preview',
     privacyNotice:
       'Free hosted LLMs may log or review prompts. Only confirm for public circulars or redacted text.',
@@ -142,7 +161,8 @@ export async function apiPreviewAi(
 
 export async function apiProposeAi(
   rawText: string,
-  userPrompt: string
+  userPrompt: string,
+  confirmedPreviewHash: string
 ): Promise<{ proposalId: string; model: string; plan: ProposalPlan } | null> {
   try {
     const res = await fetch('/api/ai/propose', {
@@ -153,6 +173,7 @@ export async function apiProposeAi(
         rawText,
         userPrompt,
         userConfirmedExternalSend: true,
+        confirmedPreviewHash,
       }),
     });
     if (res.ok) {

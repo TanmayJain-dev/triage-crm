@@ -16,7 +16,7 @@ interface SidebarProps {
   view: NavView;
   bucketFilter: 'all' | Bucket;
   theme: 'obsidian' | 'paper';
-  mode: 'live' | 'demo';
+  mode: 'live' | 'demo' | 'offline';
   lastSeq: number;
   unsyncedCount: number;
   attentionCount: number;
@@ -92,7 +92,7 @@ export function Sidebar({
             <span className="text-[15px] font-medium tracking-[-0.015em]">Triage</span>
           </div>
           <span className="text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-            {mode === 'live' ? 'Synced' : 'Local'}
+            {mode === 'live' ? 'Synced' : mode === 'offline' ? 'Offline' : 'Demo'}
           </span>
         </div>
 

@@ -17,6 +17,7 @@ import { withPgClient } from '../db/client.ts';
 import {
   base64ToBytes,
   bytesToBase64Url,
+  constantTimeEqual,
   generateRecoveryCodes,
   generateSessionToken,
   normalizeRecoveryCode,
@@ -185,8 +186,11 @@ authRoutes.get('/me', async (c) => {
 authRoutes.post('/register/options', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     recoveryCode?: string;
+    bootstrapSecret?: string;
     label?: string;
   };
+  const providedBootstrap =
+    c.req.header('X-Bootstrap-Secret') ?? body.bootstrapSecret ?? '';
 
   const { passkeyCount, existingIds, recoveryValid } = await withPgClient(
     c.env,
@@ -211,7 +215,19 @@ authRoutes.post('/register/options', async (c) => {
     }
   );
 
-  if (passkeyCount > 0) {
+  if (passkeyCount === 0) {
+    // CRITICAL FIX: First-owner passkey enrollment requires deployment-specific BOOTSTRAP_SECRET
+    const expectedBootstrap = c.env.BOOTSTRAP_SECRET ?? '';
+    if (!expectedBootstrap || !(await constantTimeEqual(providedBootstrap, expectedBootstrap))) {
+      return c.json(
+        {
+          error: 'BOOTSTRAP_SECRET_REQUIRED',
+          message: 'Initial passkey enrollment requires the deployment BOOTSTRAP_SECRET.',
+        },
+        403
+      );
+    }
+  } else {
     const session = await getActiveSession(c);
     if (!session && !recoveryValid) {
       return c.json(
@@ -263,7 +279,10 @@ authRoutes.post('/register/verify', async (c) => {
     response: RegistrationResponseJSON;
     label?: string;
     recoveryCode?: string;
+    bootstrapSecret?: string;
   };
+  const providedBootstrap =
+    c.req.header('X-Bootstrap-Secret') ?? body.bootstrapSecret ?? '';
 
   const session = await getActiveSession(c);
 
@@ -285,12 +304,24 @@ authRoutes.post('/register/verify', async (c) => {
   const outcome = await withPgClient(c.env, async (client) => {
     await client.query('BEGIN');
     try {
+      // Serialize concurrent first-enrollment attempts on the singleton sync_meta row
+      await client.query(
+        'INSERT INTO sync_meta (id, last_seq, gc_watermark) VALUES (1, 0, 0) ON CONFLICT (id) DO NOTHING'
+      );
+      await client.query('SELECT last_seq FROM sync_meta WHERE id = 1 FOR UPDATE');
+
       const countRes = await client.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM passkeys'
       );
       const existingCount = Number(countRes.rows[0]?.count ?? 0);
 
-      if (existingCount > 0 && !session) {
+      if (existingCount === 0) {
+        const expectedBootstrap = c.env.BOOTSTRAP_SECRET ?? '';
+        if (!expectedBootstrap || !(await constantTimeEqual(providedBootstrap, expectedBootstrap))) {
+          await client.query('ROLLBACK');
+          return { ok: false as const, status: 403 as const, error: 'BOOTSTRAP_SECRET_REQUIRED' };
+        }
+      } else if (!session) {
         if (!body.recoveryCode) {
           await client.query('ROLLBACK');
           return { ok: false as const, status: 403 as const, error: 'REGISTRATION_CLOSED' };
@@ -455,19 +486,47 @@ authRoutes.post('/recover', async (c) => {
   }
 
   const hash = await sha256Hex(normalizeRecoveryCode(body.code));
+  const rawToken = generateSessionToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
+  const deviceLabel = (body.deviceLabel ?? 'Recovered session').slice(0, 80);
+
+  // Atomic consume + session insert in ONE transaction (never burns last code without creating session)
   const consumed = await withPgClient(c.env, async (client) => {
-    const res = await client.query(
-      'UPDATE recovery_codes SET used_at = now() WHERE code_hash = $1 AND used_at IS NULL',
-      [hash]
-    );
-    return (res.rowCount ?? 0) === 1;
+    await client.query('BEGIN');
+    try {
+      const res = await client.query(
+        'UPDATE recovery_codes SET used_at = now() WHERE code_hash = $1 AND used_at IS NULL',
+        [hash]
+      );
+      if ((res.rowCount ?? 0) !== 1) {
+        await client.query('ROLLBACK');
+        return false;
+      }
+      await client.query(
+        `INSERT INTO sessions (token_hash, device_label, expires_at, last_used_at)
+         VALUES ($1, $2, $3, now())`,
+        [tokenHash, deviceLabel, expiresAt]
+      );
+      await client.query('COMMIT');
+      return true;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    }
   });
 
   if (!consumed) {
     return c.json({ error: 'INVALID_OR_USED_RECOVERY_CODE' }, 401);
   }
 
-  await issueSessionCookie(c, body.deviceLabel ?? 'Recovered session');
+  setCookie(c, SESSION_COOKIE, rawToken, {
+    httpOnly: true,
+    secure: c.env.APP_ENV !== 'development',
+    sameSite: 'Lax',
+    path: '/',
+    maxAge: SESSION_MAX_AGE_SECONDS,
+  });
   return c.json({
     authenticated: true,
     message: 'Recovery code accepted. Enroll a replacement passkey in Settings.',

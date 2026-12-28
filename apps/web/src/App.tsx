@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { newId } from '@triage/shared';
 import type { Bucket, Item, ItemKind, Note, Project, ProposalPlan } from '@triage/shared';
 import {
@@ -62,6 +62,7 @@ export function App() {
     registrationOpen: false,
   });
   const [offlineOverride, setOfflineOverride] = useState<boolean>(false);
+  const syncInFlightRef = useRef<boolean>(false);
 
   const [aiModalOpen, setAiModalOpen] = useState<boolean>(false);
   const [aiInitialText, setAiInitialText] = useState<string>('');
@@ -98,9 +99,15 @@ export function App() {
   }, []);
 
   const syncWithServer = useCallback(async () => {
-    if (authStatus.mode !== 'live' || !authStatus.authenticated || !navigator.onLine) {
+    if (
+      syncInFlightRef.current ||
+      authStatus.mode !== 'live' ||
+      !authStatus.authenticated ||
+      !navigator.onLine
+    ) {
       return;
     }
+    syncInFlightRef.current = true;
     setIsSyncing(true);
     try {
       const deviceId = await getDeviceId();
@@ -121,7 +128,11 @@ export function App() {
           return;
         }
         if (pushRes.data) {
-          await applyPushResults(pushRes.data);
+          const applied = await applyPushResults(pushRes.data);
+          if (applied.needsResync) {
+            const snap = await apiGetSnapshot();
+            if (snap) await hydrateFromSnapshot(snap.entities, snap.highWaterSeq);
+          }
         } else {
           await unfreezeOutbox(
             batch.map((b) => b.opId),
@@ -130,8 +141,18 @@ export function App() {
         }
       }
 
-      // Paginated delta pull bounded by highWater
+      // First-run live client (cursor === 0) pulls full snapshot instead of skipping history
       let cursor = await getLastSeq();
+      if (cursor === 0) {
+        const snap = await apiGetSnapshot();
+        if (snap) {
+          await hydrateFromSnapshot(snap.entities, snap.highWaterSeq);
+          await reloadLocalState();
+          return;
+        }
+      }
+
+      // Paginated delta pull bounded by highWater
       let highWater: number | undefined;
       for (let page = 0; page < 10; page++) {
         const pullRes = await apiPullChanges(cursor, 100, highWater);
@@ -159,6 +180,7 @@ export function App() {
 
       await reloadLocalState();
     } finally {
+      syncInFlightRef.current = false;
       setIsSyncing(false);
     }
   }, [authStatus.mode, authStatus.authenticated, reloadLocalState]);
@@ -169,12 +191,16 @@ export function App() {
       const persisted = await requestPersistentStorage();
       if (active) setStoragePersisted(persisted);
 
-      await seedDemoDataIfEmpty();
-      await drainPwaShareQueue();
-      await reloadLocalState();
-
       const status = await checkApiHealthAndAuth();
       if (active) setAuthStatus(status);
+
+      // CRITICAL FIX: ONLY seed sample demo data when intentionally unconfigured (`mode === 'demo'`).
+      // Never write fake lastSeq or seed demo data over a live or temporarily offline backend!
+      if (status.mode === 'demo') {
+        await seedDemoDataIfEmpty();
+      }
+      await drainPwaShareQueue();
+      await reloadLocalState();
     })();
     return () => {
       active = false;
@@ -279,8 +305,15 @@ export function App() {
     conflictItem: Item,
     resolution: 'keep_server' | 'apply_mine' | 'keep_both'
   ) => {
+    // CRITICAL FIX: Single authoritative resolution!
+    // In live mode, let the server resolve and pull canonical state (never double-resolve locally).
     if (authStatus.mode === 'live' && authStatus.authenticated) {
-      await apiResolveConflict(conflictItem.id, resolution);
+      const ok = await apiResolveConflict(conflictItem.id, resolution);
+      if (!ok) {
+        return;
+      }
+      await syncWithServer();
+      return;
     }
 
     const details = conflictItem.conflictDetails;
@@ -310,7 +343,6 @@ export function App() {
 
     await mutateLocalEntity('item', conflictItem.id, 'upsert', { status: 'done' }, conflictItem.version);
     await reloadLocalState();
-    void syncWithServer();
   };
 
   const handleSimulateConflict = async () => {
@@ -382,6 +414,18 @@ export function App() {
   };
 
   const handleCommitAiPlan = async (plan: ProposalPlan, proposalId: string | null) => {
+    // CRITICAL FIX: Live server execution ALREADY committed canonical entities — pull delta only!
+    if (proposalId && authStatus.mode === 'live') {
+      await syncWithServer();
+      setUndoToast({
+        message: `${plan.operations.length} operations executed on server`,
+        proposalId,
+        createdItemIds: [],
+        createdNoteIds: [],
+      });
+      return;
+    }
+
     const createdItemIds: string[] = [];
     const createdNoteIds: string[] = [];
 
@@ -470,7 +514,12 @@ export function App() {
   const handleUndoAiPlan = async () => {
     if (!undoToast) return;
     if (undoToast.proposalId && authStatus.mode === 'live') {
-      await apiUndoProposal(undoToast.proposalId);
+      const ok = await apiUndoProposal(undoToast.proposalId);
+      if (ok) {
+        setUndoToast(null);
+        await syncWithServer();
+      }
+      return;
     }
     for (const id of undoToast.createdItemIds) {
       const existing = await db.items.get(id);

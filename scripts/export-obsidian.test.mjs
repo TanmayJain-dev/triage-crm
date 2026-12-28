@@ -68,4 +68,32 @@ describe('1-way Obsidian exporter', () => {
     expect(existsSync(second.conflictPaths[0])).toBe(true);
     expect(readFileSync(second.conflictPaths[0], 'utf8')).toContain('New server update');
   });
+
+  it('treats frontmatter-only edits and missing triage_hash as conflicts without overwriting', () => {
+    const vault = makeVault();
+    const note = {
+      id: '99999999-8888-4777-8666-555555555555',
+      title: 'Frontmatter Guard',
+      folder: 'Academics',
+      bodyMd: 'Stable body',
+      updatedAt: '2026-12-28T16:00:00Z',
+      version: 1,
+    };
+    const first = exportNotesToVault(vault, [note]);
+    const filePath = first.paths[0];
+
+    // Tamper frontmatter only
+    const editedFm = readFileSync(filePath, 'utf8').replace("folder: 'Academics'", "folder: 'MyCustomTag'");
+    writeFileSync(filePath, editedFm, 'utf8');
+    const second = exportNotesToVault(vault, [{ ...note, version: 2 }]);
+    expect(second.conflicts).toBe(1);
+    expect(readFileSync(filePath, 'utf8')).toContain("folder: 'MyCustomTag'");
+
+    // Remove triage_hash entirely -> must still treat as conflict, never overwrite
+    const stripped = readFileSync(filePath, 'utf8').replace(/^triage_hash:.*\n/m, '');
+    writeFileSync(filePath, stripped, 'utf8');
+    const third = exportNotesToVault(vault, [{ ...note, bodyMd: 'v3', version: 3 }]);
+    expect(third.conflicts).toBe(1);
+    expect(readFileSync(filePath, 'utf8')).toContain('Stable body');
+  });
 });
