@@ -7,6 +7,7 @@ import { apiExecuteProposal, apiPreviewAi, apiProposeAi } from '../lib/api.ts';
 
 interface AiConsoleModalProps {
   open: boolean;
+  mode: 'live' | 'demo' | 'offline';
   initialText: string;
   onClose: () => void;
   onCommitLocalPlan: (plan: ProposalPlan, proposalId: string | null) => Promise<void>;
@@ -17,6 +18,7 @@ const DEFAULT_SAMPLE_NOTICE =
 
 export function AiConsoleModal({
   open,
+  mode,
   initialText,
   onClose,
   onCommitLocalPlan,
@@ -52,7 +54,7 @@ export function AiConsoleModal({
     setConfirmedPublic(false);
     setPreviewHash('');
     let active = true;
-    void apiPreviewAi(rawText, userPrompt).then((res) => {
+    void apiPreviewAi(rawText, userPrompt, mode).then((res) => {
       if (!active) return;
       setOutboundPreview(res.outboundPreview);
       setPreviewHash(res.previewHash);
@@ -61,13 +63,13 @@ export function AiConsoleModal({
     return () => {
       active = false;
     };
-  }, [open, rawText, userPrompt]);
+  }, [open, mode, rawText, userPrompt]);
 
   const handleGenerateProposal = async () => {
     if (!confirmedPublic || !previewHash) return;
     setExecError(null);
 
-    const live = await apiProposeAi(rawText, userPrompt, previewHash);
+    const live = mode === 'live' ? await apiProposeAi(rawText, userPrompt, previewHash) : null;
     if (live) {
       setProposalId(live.proposalId);
       setPlan(live.plan);
@@ -158,6 +160,9 @@ export function AiConsoleModal({
             exit={{ opacity: 0, scale: 0.98, y: 4 }}
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Opt-in AI proposal console"
             className="w-full max-w-[600px] glass-console glass-console-enhanced rounded-[14px] overflow-hidden"
             style={{ border: '1px solid rgba(255,255,255,0.16)', color: '#f4f2ed' }}
           >

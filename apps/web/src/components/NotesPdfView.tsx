@@ -78,7 +78,7 @@ export function NotesPdfView({
   };
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-2 min-h-[600px] h-full">
+    <div className="grid grid-cols-1 xl:grid-cols-2 min-h-[600px] h-full pb-24">
       {/* Calm ~68ch Markdown pane (NO Heptabase cramped whiteboard stages!) */}
       <article
         className="p-6 md:p-8 space-y-5 overflow-y-auto subtle-scroll"

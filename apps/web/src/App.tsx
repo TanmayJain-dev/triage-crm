@@ -25,7 +25,7 @@ import {
   checkApiHealthAndAuth,
 } from './lib/api.ts';
 import type { AuthStatus } from './lib/api.ts';
-import { clearSampleData, seedDemoDataIfEmpty } from './lib/seed.ts';
+import { clearSampleData, loadSampleData, seedDemoDataIfEmpty } from './lib/seed.ts';
 import { Sidebar } from './components/Sidebar.tsx';
 import type { NavView } from './components/Sidebar.tsx';
 import { Header } from './components/Header.tsx';
@@ -678,6 +678,13 @@ export function App() {
                 selectedId={selectedId}
                 onSelect={setSelectedId}
                 onShiftDueDate={(item, delta) => void handleShiftDueDate(item, delta)}
+                onLoadSampleData={
+                  authStatus.mode === 'demo' && items.length === 0
+                    ? () => {
+                        void loadSampleData().then(() => reloadLocalState());
+                      }
+                    : undefined
+                }
               />
             )}
             {view === 'attention' && (
@@ -767,6 +774,7 @@ export function App() {
       {/* Modals & Drawers */}
       <AiConsoleModal
         open={aiModalOpen}
+        mode={authStatus.mode}
         initialText={aiInitialText}
         onClose={() => setAiModalOpen(false)}
         onCommitLocalPlan={handleCommitAiPlan}
@@ -787,6 +795,10 @@ export function App() {
         storagePersisted={storagePersisted}
         onClose={() => setSettingsOpen(false)}
         onToggleTheme={() => setTheme((t) => (t === 'obsidian' ? 'paper' : 'obsidian'))}
+        onLoadSampleData={async () => {
+          await loadSampleData();
+          await reloadLocalState();
+        }}
         onClearSampleData={async () => {
           await clearSampleData();
           await reloadLocalState();

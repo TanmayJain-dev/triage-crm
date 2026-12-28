@@ -19,7 +19,7 @@ function getDynamicTimelineHeader() {
   const title = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   const startOfYear = new Date(now.getFullYear(), 0, 1);
   const week = Math.ceil(((now.getTime() - startOfYear.getTime()) / 86_400_000 + startOfYear.getDay() + 1) / 7);
-  return { title, subtitle: `Week ${week} · Local-first workspace` };
+  return { title, subtitle: `Week ${week}` };
 }
 
 const VIEW_HEADERS: Record<NavView, { title: string; subtitle: string }> = {
@@ -48,10 +48,10 @@ export function Header({
       className="h-14 shrink-0 glass-header px-5 md:px-6 flex items-center justify-between gap-4"
       style={{ borderBottom: '1px solid var(--t-line)' }}
     >
-      <div className="flex items-center gap-3 min-w-0">
-        <h1 className="text-[16px] font-medium tracking-[-0.01em] truncate">{meta.title}</h1>
+      <div className="flex items-center gap-3 min-w-0 overflow-hidden">
+        <h1 className="text-[16px] font-medium tracking-[-0.01em] whitespace-nowrap shrink-0">{meta.title}</h1>
         <span
-          className="hidden sm:inline text-xs font-mono-num shrink-0"
+          className="hidden xl:inline text-xs font-mono-num min-w-0 truncate"
           style={{ color: 'var(--t-ink-3)' }}
         >
           {view === 'attention' ? `${itemCount} items across buckets` : meta.subtitle}

@@ -333,6 +333,20 @@ export async function seedDemoDataIfEmpty(): Promise<boolean> {
   return true;
 }
 
+export async function loadSampleData(): Promise<number> {
+  await db.transaction('rw', [db.projects, db.notes, db.items, db.meta], async () => {
+    await db.projects.bulkPut(SEED_PROJECTS);
+    await db.notes.bulkPut(SEED_NOTES);
+    await db.items.bulkPut(SEED_ITEMS);
+    await db.meta.put({ key: 'sampleDataSeeded', value: 'true' });
+    const existingSeq = await db.meta.get('lastSeq');
+    if (!existingSeq) {
+      await db.meta.put({ key: 'lastSeq', value: '0' });
+    }
+  });
+  return SEED_ITEMS.length + SEED_NOTES.length + SEED_PROJECTS.length;
+}
+
 export async function clearSampleData(): Promise<number> {
   const sampleItemIds = SEED_ITEMS.map((i) => i.id);
   const sampleNoteIds = SEED_NOTES.map((n) => n.id);

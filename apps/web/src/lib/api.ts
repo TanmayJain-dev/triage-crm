@@ -17,8 +17,12 @@ export interface AuthStatus {
 export async function checkApiHealthAndAuth(): Promise<AuthStatus> {
   try {
     const healthRes = await fetch('/api/health', { credentials: 'include' });
+    if (healthRes.status === 404) {
+      // Static preview (e.g. vite preview) with no API worker mounted -> demo mode
+      return { mode: 'demo', authenticated: true, registrationOpen: false };
+    }
     if (!healthRes.ok) {
-      // Backend error/outage != intentional demo mode!
+      // Backend 5xx error/outage != intentional demo mode!
       return { mode: 'offline', authenticated: false, registrationOpen: false };
     }
     const contentType = healthRes.headers.get('content-type') ?? '';
@@ -117,15 +121,35 @@ async function localSha256Hex(input: string): Promise<string> {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export async function buildLocalAiPreview(rawText: string, userPrompt: string) {
+  const outboundPreview = [
+    'SYSTEM: You are Triage, a strict single-user personal planner.',
+    `USER PROMPT: ${userPrompt}`,
+    '---',
+    rawText.trim(),
+  ].join('\n');
+  return {
+    outboundPreview,
+    previewHash: await localSha256Hex(outboundPreview),
+    externalProvider: 'local-demo-preview',
+    privacyNotice:
+      'Free hosted LLMs may log or review prompts. Only confirm for public circulars or redacted text.',
+  };
+}
+
 export async function apiPreviewAi(
   rawText: string,
-  userPrompt: string
+  userPrompt: string,
+  mode: 'live' | 'demo' | 'offline' = 'live'
 ): Promise<{
   outboundPreview: string;
   previewHash: string;
   externalProvider: string;
   privacyNotice: string;
 }> {
+  if (mode !== 'live') {
+    return buildLocalAiPreview(rawText, userPrompt);
+  }
   try {
     const res = await fetch('/api/ai/preview', {
       method: 'POST',
@@ -144,19 +168,7 @@ export async function apiPreviewAi(
   } catch {
     // fallback to local preview in demo mode
   }
-  const outboundPreview = [
-    'SYSTEM: You are Triage, a strict single-user personal planner.',
-    `USER PROMPT: ${userPrompt}`,
-    '---',
-    rawText.trim(),
-  ].join('\n');
-  return {
-    outboundPreview,
-    previewHash: await localSha256Hex(outboundPreview),
-    externalProvider: 'local-demo-preview',
-    privacyNotice:
-      'Free hosted LLMs may log or review prompts. Only confirm for public circulars or redacted text.',
-  };
+  return buildLocalAiPreview(rawText, userPrompt);
 }
 
 export async function apiProposeAi(

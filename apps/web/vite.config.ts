@@ -13,6 +13,10 @@ export default defineConfig({
       },
     },
   },
+  preview: {
+    // Do not inherit server.proxy into static `vite preview` (avoids 500 on /api/health without a local worker)
+    proxy: {},
+  },
   build: {
     outDir: 'dist',
     sourcemap: false,

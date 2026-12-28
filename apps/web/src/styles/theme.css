@@ -35,17 +35,17 @@ body::before {
 [data-theme="obsidian"] {
   --t-frame: #060608;
   --t-backdrop:
-    radial-gradient(ellipse 56% 68% at 92% 46%, rgba(226, 178, 102, 0.28), transparent 72%),
-    radial-gradient(ellipse 46% 52% at 14% 12%, rgba(196, 152, 92, 0.12), transparent 68%),
-    radial-gradient(ellipse 52% 48% at 54% 96%, rgba(168, 126, 72, 0.14), transparent 70%),
+    radial-gradient(ellipse 62% 72% at 92% 46%, rgba(232, 184, 108, 0.38), rgba(142, 96, 44, 0.16) 42%, transparent 74%),
+    radial-gradient(ellipse 48% 54% at 14% 12%, rgba(206, 160, 96, 0.18), transparent 68%),
+    radial-gradient(ellipse 56% 50% at 54% 96%, rgba(176, 134, 76, 0.18), transparent 70%),
     #060608;
-  --t-arc: rgba(242, 208, 148, 0.24);
+  --t-arc: rgba(244, 212, 152, 0.30);
 
   /* Zero-blur static glass chrome baseline (0 per-row backdrop-filter!) */
-  --t-rail: rgb(12 13 18 / 0.80);
-  --t-header: rgb(16 17 22 / 0.72);
-  --t-main: rgb(10 11 15 / 0.64);
-  --t-inspector: rgb(16 17 22 / 0.76);
+  --t-rail: rgb(11 12 16 / 0.64);
+  --t-header: rgb(14 15 20 / 0.56);
+  --t-main: rgb(10 11 14 / 0.48);
+  --t-inspector: rgb(16 17 23 / 0.56);
   --t-float: rgb(20 21 27 / 0.88);
   --t-console: rgb(12 13 18 / 0.94);
   --t-console-foot: rgb(18 20 26 / 0.90);

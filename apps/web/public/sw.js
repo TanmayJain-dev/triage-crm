@@ -5,7 +5,7 @@
  * - Never wipes local outbox on update.
  */
 
-const SHELL_CACHE = 'triage-shell-v1';
+const SHELL_CACHE = 'triage-shell-v2';
 const SHARE_DB_NAME = 'triage_share_queue';
 const SHARE_STORE = 'share_queue';
 const SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.svg', '/icon-512.svg'];
@@ -116,7 +116,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for static app shell (waitUntil prevents SW termination mid-update)
+  // Network-first for HTML navigations so deploys/rebuilds never get stuck on a stale index.html
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request)
+        .then((res) => {
+          if (res.ok && url.origin === self.location.origin) {
+            const copy = res.clone();
+            event.waitUntil(
+              caches.open(SHELL_CACHE).then((cache) => cache.put('/index.html', copy))
+            );
+          }
+          return res;
+        })
+        .catch(() => caches.match('/index.html').then((r) => r || caches.match('/')))
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for static assets (waitUntil prevents SW termination mid-update)
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)

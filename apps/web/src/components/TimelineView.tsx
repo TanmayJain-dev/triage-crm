@@ -6,6 +6,7 @@ interface TimelineViewProps {
   selectedId: string | null;
   onSelect: (id: string) => void;
   onShiftDueDate: (item: Item, deltaDays: number) => void;
+  onLoadSampleData?: () => void;
 }
 
 const WINDOW_START = new Date('2026-12-24T00:00:00+05:30').getTime();
@@ -42,28 +43,45 @@ export function TimelineView({
   selectedId,
   onSelect,
   onShiftDueDate,
+  onLoadSampleData,
 }: TimelineViewProps) {
   const visibleItems = items.filter((i) => !i.deletedAt && i.status !== 'archived');
 
   return (
-    <div className="px-6 py-4 space-y-5">
+    <div className="px-6 py-4 space-y-5 [--tl-col:180px] lg:[--tl-col:240px]">
       <div
         className="flex items-center text-xs font-mono-num pb-3"
         style={{ borderBottom: '1px solid var(--t-line)', color: 'var(--t-ink-3)' }}
       >
-        <div className="w-[240px] shrink-0">Item</div>
-        <div className="flex-1 grid grid-cols-5">
-          <span>Dec 24</span>
-          <span style={{ color: 'var(--t-accent-text)' }}>Dec 28 · Today</span>
-          <span>Jan 1</span>
-          <span>Jan 4</span>
-          <span className="text-right">Jan 8</span>
+        <div className="w-[var(--tl-col)] shrink-0">Item</div>
+        <div className="flex-1 grid grid-cols-5 gap-1">
+          <span className="whitespace-nowrap">Dec 24</span>
+          <span className="whitespace-nowrap" style={{ color: 'var(--t-accent-text)' }}>Dec 28</span>
+          <span className="whitespace-nowrap">Jan 1</span>
+          <span className="whitespace-nowrap">Jan 4</span>
+          <span className="text-right whitespace-nowrap">Jan 8</span>
         </div>
       </div>
 
       {visibleItems.length === 0 ? (
-        <div className="py-12 text-center text-sm" style={{ color: 'var(--t-ink-3)' }}>
-          No scheduled items in this bucket yet. Capture an item to place it on the timeline.
+        <div className="py-12 text-center text-sm space-y-4" style={{ color: 'var(--t-ink-3)' }}>
+          <p className="m-0">
+            No scheduled items in this bucket yet. Capture an item to place it on the timeline.
+          </p>
+          {onLoadSampleData && (
+            <button
+              type="button"
+              onClick={onLoadSampleData}
+              className="h-8 px-3.5 rounded-[8px] text-xs font-medium cursor-pointer"
+              style={{
+                backgroundColor: 'var(--t-accent-soft)',
+                border: '1px solid var(--t-accent-border)',
+                color: 'var(--t-accent-text)',
+              }}
+            >
+              Load sample data
+            </button>
+          )}
         </div>
       ) : (
         <div className="relative">
@@ -71,7 +89,7 @@ export function TimelineView({
           <div
             className="pointer-events-none absolute top-0 bottom-0"
             style={{
-              left: 'calc(240px + 25%)',
+              left: 'calc(var(--tl-col) + 20%)',
               width: '1px',
               backgroundColor: 'var(--t-accent)',
               opacity: 0.75,
@@ -102,7 +120,7 @@ export function TimelineView({
                     boxShadow: selected ? 'var(--t-specular)' : 'none',
                   }}
                 >
-                  <div className="w-[240px] shrink-0 pr-4 min-w-0">
+                  <div className="w-[var(--tl-col)] shrink-0 pr-4 min-w-0">
                     <div className="flex items-center gap-2 min-w-0">
                       <span
                         className="w-1.5 h-1.5 rounded-full shrink-0"

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, HardDrive, Moon, Sun, Trash2, X } from 'lucide-react';
+import { Download, HardDrive, Moon, RotateCcw, Sun, Trash2, X } from 'lucide-react';
 import { clearDriveAccessToken, hasValidDriveToken, setDriveAccessToken } from '../lib/drive.ts';
 
 interface SettingsDrawerProps {
@@ -11,6 +11,7 @@ interface SettingsDrawerProps {
   storagePersisted: boolean;
   onClose: () => void;
   onToggleTheme: () => void;
+  onLoadSampleData: () => Promise<void>;
   onClearSampleData: () => Promise<void>;
   onExportObsidianJson: () => void;
 }
@@ -24,12 +25,13 @@ export function SettingsDrawer({
   storagePersisted,
   onClose,
   onToggleTheme,
+  onLoadSampleData,
   onClearSampleData,
   onExportObsidianJson,
 }: SettingsDrawerProps) {
   const [driveTokenInput, setDriveTokenInput] = useState('');
   const [driveConnected, setDriveConnected] = useState(hasValidDriveToken());
-  const [sampleCleared, setSampleCleared] = useState(false);
+  const [sampleNotice, setSampleNotice] = useState<'idle' | 'loaded' | 'cleared'>('idle');
 
   if (!open) return null;
 
@@ -179,11 +181,30 @@ export function SettingsDrawer({
               <span>Export notes JSON for Obsidian</span>
             </button>
 
+            {mode === 'demo' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await onLoadSampleData();
+                  setSampleNotice('loaded');
+                }}
+                className="w-full h-9 px-3 rounded-[8px] flex items-center justify-center gap-2 cursor-pointer"
+                style={{
+                  background: 'rgba(230, 194, 128, 0.14)',
+                  border: '1px solid rgba(230, 194, 128, 0.42)',
+                  color: '#e6c280',
+                }}
+              >
+                <RotateCcw size={14} strokeWidth={1.5} />
+                <span>{sampleNotice === 'loaded' ? 'Sample data loaded' : 'Load sample data'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={async () => {
                 await onClearSampleData();
-                setSampleCleared(true);
+                setSampleNotice('cleared');
               }}
               className="w-full h-9 px-3 rounded-[8px] flex items-center justify-center gap-2 cursor-pointer"
               style={{
@@ -192,7 +213,7 @@ export function SettingsDrawer({
               }}
             >
               <Trash2 size={14} strokeWidth={1.5} />
-              <span>{sampleCleared ? 'Sample data cleared' : 'Clear sample data'}</span>
+              <span>{sampleNotice === 'cleared' ? 'Sample data cleared' : 'Clear sample data'}</span>
             </button>
           </section>
         </div>
