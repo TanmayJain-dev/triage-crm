@@ -1,0 +1,12 @@
+# Copy to .dev.vars for local wrangler dev (NEVER commit .dev.vars)
+# For production, upload via `wrangler secret put <KEY>`
+DATABASE_URL=postgres://user:pass@ep-example.neon.tech/triage?sslmode=require
+RP_ID=localhost
+EXPECTED_ORIGIN=http://localhost:5173
+TELEGRAM_BOT_TOKEN=replace-me
+TELEGRAM_ALLOWED_USER_ID=0
+TELEGRAM_WEBHOOK_SECRET=replace-with-random-256-bit-hex
+GMAIL_WEBHOOK_SECRET=replace-with-random-256-bit-hex
+ENCRYPTION_KEY_V1=replace-with-32-byte-base64-key
+# Optional opt-in AI (public notices / redacted text ONLY on free tier!)
+GEMINI_API_KEY=

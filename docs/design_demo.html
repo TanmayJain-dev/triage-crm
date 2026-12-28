@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Triage — Champagne Gold Glass Prototype</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+
+    .triage-shell {
+      font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      background-color: var(--t-frame);
+      color: var(--t-ink-1);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Champagne Gold — Obsidian Glass (Locked) */
+    .triage-shell[data-theme="obsidian"] {
+      --t-frame: #050506;
+      --t-backdrop:
+        radial-gradient(ellipse 56% 68% at 92% 46%, rgba(226, 178, 102, 0.34) 0%, rgba(138, 92, 42, 0.17) 38%, rgba(5, 5, 6, 0) 72%),
+        radial-gradient(ellipse 46% 52% at 14% 12%, rgba(196, 152, 92, 0.14) 0%, rgba(5, 5, 6, 0) 68%),
+        radial-gradient(ellipse 52% 48% at 54% 96%, rgba(168, 126, 72, 0.16) 0%, rgba(5, 5, 6, 0) 70%);
+      --t-arc: rgba(242, 208, 148, 0.28);
+
+      /* Layered Glass Chrome (6 static compositor planes only — i3-3217U friendly) */
+      --t-rail: rgba(10, 11, 14, 0.56);
+      --t-header: rgba(12, 13, 17, 0.52);
+      --t-main: rgba(10, 11, 14, 0.44);
+      --t-inspector: rgba(14, 15, 20, 0.50);
+      --t-float: rgba(20, 21, 27, 0.68);
+      --t-console: rgba(11, 12, 16, 0.84);
+      --t-console-foot: rgba(16, 18, 24, 0.72);
+      --t-row-hover: rgba(255, 255, 255, 0.035);
+      --t-row-active: rgba(230, 194, 128, 0.085);
+      --t-surface: rgba(255, 255, 255, 0.045);
+
+      --t-line: rgba(255, 255, 255, 0.075);
+      --t-line-strong: rgba(255, 255, 255, 0.145);
+      --t-specular: inset 0 1px 0 rgba(255, 255, 255, 0.11);
+      --t-specular-panel: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 1px 0 0 rgba(255, 255, 255, 0.05);
+
+      --t-ink-1: #F4F2ED;
+      --t-ink-2: #B8B4AA;
+      --t-ink-3: #949087;
+      --t-accent: #E6C280;
+      --t-accent-ink: #0C0A06;
+      --t-accent-text: #F0D49E;
+      --t-accent-soft: rgba(230, 194, 128, 0.14);
+      --t-accent-border: rgba(230, 194, 128, 0.36);
+      --t-primary-bg: rgba(244, 242, 237, 0.94);
+      --t-primary-fg: #090A0C;
+      --t-ok: #50CC95;
+      --t-dot-acad: #E6C280;
+      --t-dot-eng: #A4BACB;
+      --t-dot-career: #6AC89B;
+      --t-shadow-float: 0 18px 48px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      --t-shadow-modal: 0 32px 84px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    }
+
+    /* Champagne Gold — Paper Glass (Daylight Toggle) */
+    .triage-shell[data-theme="paper"] {
+      --t-frame: #EAE6DE;
+      --t-backdrop:
+        radial-gradient(ellipse 56% 68% at 92% 46%, rgba(212, 178, 122, 0.42) 0%, rgba(234, 230, 222, 0) 72%),
+        radial-gradient(ellipse 46% 52% at 14% 12%, rgba(255, 255, 255, 0.78) 0%, rgba(234, 230, 222, 0) 68%),
+        radial-gradient(ellipse 52% 48% at 54% 96%, rgba(218, 192, 152, 0.34) 0%, rgba(234, 230, 222, 0) 70%);
+      --t-arc: rgba(135, 94, 26, 0.18);
+
+      --t-rail: rgba(248, 246, 241, 0.68);
+      --t-header: rgba(252, 251, 248, 0.66);
+      --t-main: rgba(255, 255, 255, 0.58);
+      --t-inspector: rgba(252, 250, 246, 0.64);
+      --t-float: rgba(255, 254, 251, 0.80);
+      --t-console: rgba(13, 14, 18, 0.90);
+      --t-console-foot: rgba(20, 22, 28, 0.82);
+      --t-row-hover: rgba(20, 19, 17, 0.035);
+      --t-row-active: rgba(135, 94, 26, 0.09);
+      --t-surface: rgba(255, 255, 255, 0.58);
+
+      --t-line: rgba(20, 19, 17, 0.085);
+      --t-line-strong: rgba(20, 19, 17, 0.16);
+      --t-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+      --t-specular-panel: inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 1px 0 0 rgba(255, 255, 255, 0.65);
+
+      --t-ink-1: #161513;
+      --t-ink-2: #4A4741;
+      --t-ink-3: #645F57;
+      --t-accent: #875E1A;
+      --t-accent-ink: #FFFFFF;
+      --t-accent-text: #734E12;
+      --t-accent-soft: rgba(135, 94, 26, 0.11);
+      --t-accent-border: rgba(135, 94, 26, 0.30);
+      --t-primary-bg: #161513;
+      --t-primary-fg: #FFFFFF;
+      --t-ok: #166B46;
+      --t-dot-acad: #875E1A;
+      --t-dot-eng: #3B5F7A;
+      --t-dot-career: #1F6E4A;
+      --t-shadow-float: 0 14px 36px rgba(20, 19, 17, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+      --t-shadow-modal: 0 28px 80px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    }
+
+    .font-mono-num {
+      font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Static Glass Planes ONLY — keeps scrolling fast on 3.8GB / i3-3217U */
+    .glass-rail { background: var(--t-rail); backdrop-filter: blur(18px) saturate(125%); -webkit-backdrop-filter: blur(18px) saturate(125%); box-shadow: var(--t-specular-panel); }
+    .glass-header { background: var(--t-header); backdrop-filter: blur(16px) saturate(120%); -webkit-backdrop-filter: blur(16px) saturate(120%); }
+    .glass-main { background: var(--t-main); backdrop-filter: blur(10px) saturate(115%); -webkit-backdrop-filter: blur(10px) saturate(115%); }
+    .glass-inspector { background: var(--t-inspector); backdrop-filter: blur(22px) saturate(135%); -webkit-backdrop-filter: blur(22px) saturate(135%); box-shadow: var(--t-specular-panel); }
+    .glass-float { background: var(--t-float); backdrop-filter: blur(20px) saturate(135%); -webkit-backdrop-filter: blur(20px) saturate(135%); box-shadow: var(--t-shadow-float); }
+    .glass-console { background: var(--t-console); backdrop-filter: blur(24px) saturate(140%); -webkit-backdrop-filter: blur(24px) saturate(140%); box-shadow: var(--t-shadow-modal); }
+
+    /* Automatic low-RAM / reduced-transparency fallback */
+    .low-ram-mode .glass-rail,
+    .low-ram-mode .glass-header,
+    .low-ram-mode .glass-main,
+    .low-ram-mode .glass-inspector,
+    .low-ram-mode .glass-float,
+    .low-ram-mode .glass-console {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      background-color: #0B0C0F;
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      .glass-rail, .glass-header, .glass-main, .glass-inspector, .glass-float, .glass-console {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+      }
+    }
+
+    .ease-triage { transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1); transition-duration: 150ms; }
+    .keycap {
+      font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      font-size: 12px; line-height: 1; padding: 4px 6px; border-radius: 5px;
+      border: 1px solid var(--t-line-strong); color: var(--t-ink-3);
+      background-color: var(--t-surface); box-shadow: var(--t-specular);
+    }
+    .subtle-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .subtle-scroll::-webkit-scrollbar-thumb { background: var(--t-line-strong); border-radius: 4px; }
+    .subtle-scroll::-webkit-scrollbar-track { background: transparent; }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] m-0 p-4">
+
+  <div class="max-w-[1440px] mx-auto space-y-3">
+    <!-- Top Prototype Bar -->
+    <div class="flex flex-wrap items-center justify-between gap-3 px-1">
+      <div class="flex flex-wrap items-center gap-2.5 text-xs">
+        <span class="font-medium text-[var(--foreground)]">Triage — Champagne Gold Glass (Locked)</span>
+        <span class="text-[var(--muted-foreground)]">Translucency on 6 static chrome layers only · 0 per-row blur for smooth i3-3217U rendering</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <div class="flex items-center rounded-lg border border-[var(--border)] bg-[var(--card)] p-0.5">
+          <button id="ctl-obsidian" type="button" onclick="setTheme('obsidian')" class="px-3 py-1 rounded-md font-medium ease-triage transition-colors">Obsidian Glass</button>
+          <button id="ctl-paper" type="button" onclick="setTheme('paper')" class="px-3 py-1 rounded-md font-medium ease-triage transition-colors">Paper Glass</button>
+        </div>
+        <div class="flex items-center rounded-lg border border-[var(--border)] bg-[var(--card)] p-0.5">
+          <button id="ctl-desktop" type="button" onclick="setDevice('desktop')" class="px-3 py-1 rounded-md font-medium ease-triage transition-colors">Desktop</button>
+          <button id="ctl-phone" type="button" onclick="setDevice('phone')" class="px-3 py-1 rounded-md font-medium ease-triage transition-colors">Phone 390px</button>
+        </div>
+        <button id="ctl-lowram" type="button" onclick="toggleLowRam()" class="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] font-medium ease-triage transition-colors">
+          Glass: On
+        </button>
+        <button type="button" onclick="openAiConsole()" class="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] font-medium hover:opacity-80 ease-triage transition-opacity">
+          Demo AI run
+        </button>
+      </div>
+    </div>
+
+    <!-- DESKTOP SHELL -->
+    <div id="desktop-frame" class="triage-shell rounded-[16px] overflow-hidden relative" data-theme="obsidian" style="border: 1px solid var(--t-line-strong); height: 736px; box-shadow: 0 28px 72px rgba(0,0,0,0.48);">
+      <!-- Ambient Champagne Silk Depth + Fine Orbital Rim Arcs (sits BEHIND translucent glass planes) -->
+      <div class="pointer-events-none absolute inset-0" style="background: var(--t-backdrop);"></div>
+      <svg class="pointer-events-none absolute inset-0 w-full h-full" preserveAspectRatio="none" viewBox="0 0 1440 736" fill="none" aria-hidden="true">
+        <path d="M-80 620 C240 420, 420 740, 820 520 C1120 350, 1220 80, 1500 -40" stroke="var(--t-arc)" stroke-width="1.25" stroke-opacity="0.65"/>
+        <path d="M960 -60 C1170 120, 1260 440, 1060 810" stroke="var(--t-arc)" stroke-width="1.25"/>
+        <path d="M1070 -40 C1310 180, 1390 480, 1210 795" stroke="var(--t-arc)" stroke-width="1" stroke-opacity="0.55"/>
+        <circle cx="1310" cy="360" r="245" stroke="var(--t-arc)" stroke-width="1" stroke-opacity="0.38"/>
+        <circle cx="210" cy="110" r="190" stroke="var(--t-arc)" stroke-width="1" stroke-opacity="0.22"/>
+      </svg>
+
+      <div class="relative z-10 flex h-full">
+        <!-- GLASS LEFT RAIL -->
+        <aside class="w-[228px] shrink-0 glass-rail flex flex-col justify-between p-4" style="border-right: 1px solid var(--t-line);">
+          <div class="space-y-6">
+            <div class="flex items-center justify-between px-2">
+              <div class="flex items-center gap-2">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M2 3.5H14M2 8H10.5M2 12.5H7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                  <circle cx="13" cy="12" r="2" fill="var(--t-accent)"/>
+                </svg>
+                <span class="text-[15px] font-medium tracking-[-0.015em]">Triage</span>
+              </div>
+              <span class="text-xs font-mono-num" style="color: var(--t-ink-3);">Local</span>
+            </div>
+
+            <button type="button" onclick="openAiConsole()" class="w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-xs ease-triage transition-colors" style="background: var(--t-surface); border: 1px solid var(--t-line-strong); color: var(--t-ink-3); box-shadow: var(--t-specular);">
+              <span class="flex items-center gap-2">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                <span>Search or ask</span>
+              </span>
+              <span class="font-mono-num">⌘K</span>
+            </button>
+
+            <nav class="space-y-1" aria-label="Workspace">
+              <button type="button" data-nav="timeline" onclick="setView('timeline')" class="nav-btn w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-[13px] ease-triage transition-colors">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h12M3 18h8"/><rect x="14" y="10" width="7" height="4" rx="1"/></svg>
+                  <span>Timeline</span>
+                </span>
+              </button>
+              <button type="button" data-nav="attention" onclick="setView('attention')" class="nav-btn w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-[13px] ease-triage transition-colors">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+                  <span>Attention</span>
+                </span>
+                <span id="nav-attn-count" class="text-xs font-mono-num" style="color: var(--t-accent-text);">2</span>
+              </button>
+              <button type="button" data-nav="notes" onclick="setView('notes')" class="nav-btn w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-[13px] ease-triage transition-colors">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+                  <span>Notes &amp; PDF</span>
+                </span>
+              </button>
+              <button type="button" data-nav="projects" onclick="setView('projects')" class="nav-btn w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-[13px] ease-triage transition-colors">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+                  <span>Projects</span>
+                </span>
+                <span class="text-xs font-mono-num" style="color: var(--t-ink-3);">9</span>
+              </button>
+            </nav>
+
+            <div class="space-y-2">
+              <div class="px-2.5 text-xs font-medium" style="color: var(--t-ink-3);">Buckets</div>
+              <div class="space-y-1">
+                <button type="button" onclick="filterBucket('all')" class="w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-[13px] ease-triage transition-colors" style="color: var(--t-ink-2);">
+                  <span class="flex items-center gap-2.5"><span class="w-2 h-2 rounded-full" style="background: var(--t-ink-2);"></span><span>All items</span></span>
+                  <span class="text-xs font-mono-num" style="color: var(--t-ink-3);" id="cnt-all">6</span>
+                </button>
+                <button type="button" onclick="filterBucket('academic')" class="w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-[13px] ease-triage transition-colors" style="color: var(--t-ink-2);">
+                  <span class="flex items-center gap-2.5"><span class="w-2 h-2 rounded-full" style="background: var(--t-dot-acad);"></span><span>Academics</span></span>
+                  <span class="text-xs font-mono-num" style="color: var(--t-ink-3);">2</span>
+                </button>
+                <button type="button" onclick="filterBucket('project')" class="w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-[13px] ease-triage transition-colors" style="color: var(--t-ink-2);">
+                  <span class="flex items-center gap-2.5"><span class="w-2 h-2 rounded-full" style="background: var(--t-dot-eng);"></span><span>Engineering</span></span>
+                  <span class="text-xs font-mono-num" style="color: var(--t-ink-3);">2</span>
+                </button>
+                <button type="button" onclick="filterBucket('career')" class="w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-[13px] ease-triage transition-colors" style="color: var(--t-ink-2);">
+                  <span class="flex items-center gap-2.5"><span class="w-2 h-2 rounded-full" style="background: var(--t-dot-career);"></span><span>Career</span></span>
+                  <span class="text-xs font-mono-num" style="color: var(--t-ink-3);">2</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pt-4 space-y-2 text-xs" style="border-top: 1px solid var(--t-line); color: var(--t-ink-3);">
+            <div class="flex items-center justify-between px-1"><span>RAM available</span><span class="font-mono-num" style="color: var(--t-ok);">1,987 MB</span></div>
+            <div class="flex items-center justify-between px-1"><span>Sync cursor</span><span class="font-mono-num">seq 1042</span></div>
+            <div class="flex items-center justify-between px-1"><span>Obsidian export</span><span class="font-mono-num" style="color: var(--t-ink-2);">2m ago</span></div>
+          </div>
+        </aside>
+
+        <!-- GLASS CENTER WORKSPACE -->
+        <main class="flex-1 min-w-0 glass-main flex flex-col relative">
+          <header class="h-14 shrink-0 glass-header px-6 flex items-center justify-between gap-4" style="border-bottom: 1px solid var(--t-line);">
+            <div class="flex items-center gap-3 min-w-0">
+              <h1 id="view-title" class="text-[16px] font-medium tracking-[-0.01em] truncate">December 2026</h1>
+              <span id="view-meta" class="text-xs font-mono-num shrink-0" style="color: var(--t-ink-3);">Week 52 · MAIT Sem 4 prep</span>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <button type="button" onclick="setView('attention')" class="h-8 px-3 rounded-[8px] text-xs font-medium ease-triage transition-colors" style="border: 1px solid var(--t-line-strong); background: var(--t-surface); color: var(--t-ink-2); box-shadow: var(--t-specular);">
+                Pending AI · 2
+              </button>
+              <button type="button" onclick="openAiConsole()" class="h-8 px-3.5 rounded-[8px] text-xs font-medium ease-triage transition-opacity hover:opacity-90" style="background-color: var(--t-primary-bg); color: var(--t-primary-fg); box-shadow: var(--t-specular);">
+                Capture item
+              </button>
+            </div>
+          </header>
+
+          <div id="main-canvas" class="flex-1 overflow-y-auto subtle-scroll pb-24"></div>
+
+          <!-- GLASS FLOATING BOTTOM PROMPT BAR -->
+          <div class="absolute bottom-5 left-0 right-0 flex justify-center px-6 pointer-events-none">
+            <div class="pointer-events-auto w-full max-w-[520px] glass-float rounded-[12px] p-1.5 flex items-center gap-2" style="border: 1px solid var(--t-line-strong);">
+              <button type="button" onclick="openAiConsole()" class="flex-1 h-8 px-3 text-left text-[13px] truncate" style="color: var(--t-ink-2);">
+                Drop notice text or ask Triage to plan
+              </button>
+              <span class="keycap hidden sm:inline-flex">⌘K</span>
+              <button type="button" onclick="openAiConsole()" class="h-8 px-3.5 rounded-[8px] text-xs font-medium ease-triage transition-opacity hover:opacity-90" style="background-color: var(--t-accent); color: var(--t-accent-ink); box-shadow: inset 0 1px 0 rgba(255,255,255,0.28);">
+                Propose
+              </button>
+            </div>
+          </div>
+
+          <!-- GLASS ATTIO AI TOOL-CALL CONSOLE -->
+          <div id="ai-console" class="hidden absolute inset-0 z-30 flex items-center justify-center p-6" style="background-color: rgba(5,5,6,0.44);">
+            <div class="w-full max-w-[580px] glass-console rounded-[14px] overflow-hidden" style="border: 1px solid rgba(255,255,255,0.16); color: #F4F2ED;">
+              <div class="px-5 py-3 flex items-center justify-between" style="border-bottom: 1px solid rgba(255,255,255,0.09);">
+                <div class="flex items-center gap-2 text-[13px] font-medium">
+                  <svg class="w-4 h-4" style="color: #E6C280;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+                  <span>AI proposal plan</span>
+                  <span class="text-xs font-mono-num" style="color: #949087;">gemini-flash · $0 tier</span>
+                </div>
+                <button type="button" onclick="closeAiConsole()" class="text-xs font-mono-num px-2 py-1 rounded-[5px]" style="color: #B8B4AA; border: 1px solid rgba(255,255,255,0.14);">Esc</button>
+              </div>
+              <div class="px-5 py-4 space-y-3" style="border-bottom: 1px solid rgba(255,255,255,0.09);">
+                <div class="text-xs" style="color: #949087;">Android Share Target · WhatsApp forward</div>
+                <div class="rounded-[8px] p-3 text-[13px] leading-relaxed" style="background-color: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.09); color: #EAE7DF;">
+                  "MAIT CSE-A Notice: Discrete Math mid-term syllabus updated — Unit 3 graphs moved to quiz on Jan 6, submit assignment PDF before Jan 4 11:59 PM"
+                </div>
+                <div class="text-xs" style="color: #B8B4AA;">Prompt: <span style="color: #F4F2ED;">Remind me 2 days before and place it on timeline</span></div>
+              </div>
+              <div class="px-5 py-4 space-y-2.5 font-mono-num text-xs">
+                <div class="flex items-start gap-3">
+                  <span class="mt-0.5 w-3.5 text-center" style="color: #50CC95;">✓</span>
+                  <div class="min-w-0 flex-1"><span style="color: #B8B4AA;">1. parsed</span> <span style="color: #F4F2ED;">circular metadata</span> <span style="color: #949087;">· confidence 0.94</span></div>
+                </div>
+                <div class="flex items-start gap-3">
+                  <span id="step-2-icon" class="mt-0.5 w-3.5 text-center" style="color: #E6C280;">›</span>
+                  <div class="min-w-0 flex-1">
+                    <div style="color: #F4F2ED;">create_item <span style="color: #949087;">(academic / deadline)</span></div>
+                    <div style="color: #949087;">title: "DM Unit 3 assignment PDF" · due: 2027-01-04T23:59</div>
+                  </div>
+                </div>
+                <div class="flex items-start gap-3">
+                  <span id="step-3-icon" class="mt-0.5 w-3.5 text-center" style="color: #E6C280;">›</span>
+                  <div class="min-w-0 flex-1">
+                    <div style="color: #F4F2ED;">queue_gcal_event <span style="color: #949087;">(Google Calendar)</span></div>
+                    <div style="color: #949087;">title: "DM Unit 3 quiz" · start: 2027-01-06T09:30</div>
+                  </div>
+                </div>
+                <div class="flex items-start gap-3">
+                  <span id="step-4-icon" class="mt-0.5 w-3.5 text-center" style="color: #E6C280;">›</span>
+                  <div class="min-w-0 flex-1">
+                    <div style="color: #F4F2ED;">create_note <span style="color: #949087;">(ObsidianVault/Triage/Academics/)</span></div>
+                    <div style="color: #949087;">syllabus diff vs prior Unit 3 PDF</div>
+                  </div>
+                </div>
+              </div>
+              <div class="px-5 py-3 flex items-center justify-between gap-3" style="background-color: var(--t-console-foot); border-top: 1px solid rgba(255,255,255,0.09);">
+                <div class="text-xs" style="color: #949087;" id="ai-footer-status">Zod schema valid · 0 destructive ops</div>
+                <div class="flex items-center gap-2">
+                  <button type="button" onclick="closeAiConsole()" class="h-8 px-3 rounded-[8px] text-xs ease-triage transition-colors" style="border: 1px solid rgba(255,255,255,0.16); color: #B8B4AA;">Dismiss <span class="font-mono-num ml-1" style="color: #949087;">Esc</span></button>
+                  <button id="ai-approve-btn" type="button" onclick="approveAiPlan()" class="h-8 px-3.5 rounded-[8px] text-xs font-medium ease-triage transition-opacity hover:opacity-90" style="background-color: #E6C280; color: #0C0A06; box-shadow: inset 0 1px 0 rgba(255,255,255,0.32);">Approve 3 ops <span class="font-mono-num ml-1" style="opacity: 0.72;">↵</span></button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="undo-toast" class="hidden absolute top-16 right-6 z-40 glass-float px-4 py-2.5 rounded-[10px] flex items-center gap-4 text-xs" style="border: 1px solid var(--t-line-strong);">
+            <span>3 operations committed to seq 1043</span>
+            <button type="button" onclick="undoApprovedPlan()" class="font-medium underline underline-offset-2" style="color: var(--t-accent-text);">Undo</button>
+          </div>
+        </main>
+
+        <!-- GLASS RIGHT INSPECTOR -->
+        <aside id="inspector-pane" class="w-[316px] shrink-0 glass-inspector flex flex-col overflow-y-auto subtle-scroll p-6 space-y-6" style="border-left: 1px solid var(--t-line-strong);"></aside>
+      </div>
+    </div>
+
+    <!-- PHONE 390px GLASS VIEW -->
+    <div id="phone-frame" class="hidden flex justify-center py-2">
+      <div class="triage-shell w-[390px] rounded-[28px] overflow-hidden relative flex flex-col" data-theme="obsidian" style="border: 1px solid var(--t-line-strong); height: 736px; box-shadow: 0 28px 72px rgba(0,0,0,0.48);">
+        <div class="pointer-events-none absolute inset-0" style="background: var(--t-backdrop);"></div>
+        <svg class="pointer-events-none absolute inset-0 w-full h-full" preserveAspectRatio="none" viewBox="0 0 390 736" fill="none" aria-hidden="true">
+          <circle cx="340" cy="240" r="180" stroke="var(--t-arc)" stroke-width="1" stroke-opacity="0.35"/>
+          <path d="M-40 600 C140 480, 260 660, 440 520" stroke="var(--t-arc)" stroke-width="1" stroke-opacity="0.45"/>
+        </svg>
+        <div class="relative z-10 flex flex-col h-full">
+          <header class="glass-header px-5 pt-6 pb-4 flex items-end justify-between" style="border-bottom: 1px solid var(--t-line);">
+            <div>
+              <div class="text-xs font-mono-num" style="color: var(--t-accent-text);">Dec 28 · Monday</div>
+              <h2 class="text-[22px] font-medium tracking-[-0.02em] mt-0.5">Today</h2>
+            </div>
+            <div class="text-xs font-mono-num" style="color: var(--t-ink-3);">2 pending</div>
+          </header>
+          <div class="glass-main px-4 py-3 flex items-center justify-between text-xs font-mono-num" style="border-bottom: 1px solid var(--t-line);">
+            <div class="flex flex-col items-center gap-1 py-1.5 px-2.5 rounded-[8px]" style="background-color: var(--t-accent-soft); border: 1px solid var(--t-accent-border); color: var(--t-accent-text); box-shadow: var(--t-specular);"><span>M</span><span>28</span></div>
+            <div class="flex flex-col items-center gap-1 py-1.5 px-2" style="color: var(--t-ink-3);"><span>T</span><span>29</span></div>
+            <div class="flex flex-col items-center gap-1 py-1.5 px-2" style="color: var(--t-ink-3);"><span>W</span><span>30</span></div>
+            <div class="flex flex-col items-center gap-1 py-1.5 px-2" style="color: var(--t-ink-3);"><span>T</span><span>31</span></div>
+            <div class="flex flex-col items-center gap-1 py-1.5 px-2" style="color: var(--t-ink-3);"><span>F</span><span>1</span></div>
+            <div class="flex flex-col items-center gap-1 py-1.5 px-2" style="color: var(--t-ink-3);"><span>S</span><span>2</span></div>
+            <div class="flex flex-col items-center gap-1 py-1.5 px-2" style="color: var(--t-ink-3);"><span>S</span><span>3</span></div>
+          </div>
+          <div class="flex-1 glass-main overflow-y-auto px-5 py-4 space-y-6">
+            <section class="space-y-2"><div class="text-xs font-medium" style="color: var(--t-ink-3);">Attention queue</div><div id="phone-attention-list"></div></section>
+            <section class="space-y-2"><div class="text-xs font-medium" style="color: var(--t-ink-3);">This evening</div><div id="phone-evening-list"></div></section>
+          </div>
+          <div class="glass-rail px-5 pt-2 pb-5 flex items-center justify-between" style="border-top: 1px solid var(--t-line);">
+            <button type="button" class="flex flex-col items-center gap-1 text-xs" style="color: var(--t-accent-text);"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 6h18M3 12h12M3 18h8"/></svg><span>Today</span></button>
+            <button type="button" class="flex flex-col items-center gap-1 text-xs" style="color: var(--t-ink-3);"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg><span>Inbox</span></button>
+            <button type="button" onclick="setDevice('desktop'); openAiConsole();" class="w-10 h-10 rounded-full flex items-center justify-center ease-triage transition-opacity hover:opacity-90" style="background-color: var(--t-accent); color: var(--t-accent-ink); box-shadow: inset 0 1px 0 rgba(255,255,255,0.32);" aria-label="Capture"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 5v14M5 12h14"/></svg></button>
+            <button type="button" class="flex flex-col items-center gap-1 text-xs" style="color: var(--t-ink-3);"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/></svg><span>Notes</span></button>
+            <button type="button" class="flex flex-col items-center gap-1 text-xs" style="color: var(--t-ink-3);"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg><span>More</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const INITIAL_ITEMS = [
+      { id: 'mait-notice', bucket: 'academic', typeLabel: 'Circular', title: 'MAIT Sem 4 Mid-Term Datesheet PDF', subtitle: 'Updated room block · Discrete Math moved to Jan 6', when: 'Now', dateLabel: 'Dec 28', startPct: 12, widthPct: 38, milestone: true, status: 'Attention', priority: 'High', seq: '1042', drivePath: 'Triage/Academics/MAIT-Sem4-Datesheet.pdf', summary: 'Fetched from CampusIQ monitor. Diff detected against Oct 2026 version: Discrete Mathematics shifted by 48 hours and Room 402 replaced Room 311.', timeline: [{ at: 'Dec 28, 18:10', text: 'CampusIQ detected PDF checksum change' }, { at: 'Dec 28, 18:12', text: 'AI queued syllabus diff proposal' }, { at: 'Dec 24, 11:00', text: 'Initial Sem 4 draft archived to Drive' }], meta: { Bucket: 'Academics', Subject: 'CIC-209', Sync: 'seq 1042', Drive: '2.4 MB PDF' } },
+      { id: 'brinelock-conflict', bucket: 'project', typeLabel: 'Conflict review', title: 'BrineLock architecture note edit-vs-delete', subtitle: 'Linux draft patched while Android deleted old section', when: 'Now', dateLabel: 'Dec 28', startPct: 24, widthPct: 28, milestone: false, status: 'Review', priority: 'High', seq: '1041', drivePath: 'Local OPFS / ObsidianVault/Triage/Projects/', summary: 'Delta-sync caught an edit-vs-delete conflict instead of silently discarding your offline laptop patch. Choose Restore & Apply or Keep Deleted.', timeline: [{ at: 'Dec 28, 16:40', text: 'Device linux-i3 pushed patch on field body_md' }, { at: 'Dec 28, 15:18', text: 'Device android-chrome pushed tombstone' }], meta: { Bucket: 'Engineering', Repo: 'BrineLock', Policy: 'Field LWW', Sync: 'seq 1041' } },
+      { id: 'harkirat-week7', bucket: 'academic', typeLabel: 'Deadline', title: '100xDevs Week 7 cohort review', subtitle: 'Complete React state assignment & push notes', when: 'This week', dateLabel: 'Dec 30', startPct: 36, widthPct: 34, milestone: false, status: 'In progress', priority: 'Normal', seq: '1038', drivePath: 'Local / Academics/WebDev/Week 7', summary: 'Core focus track from Tanmay_Context.md. Pair with zero-AI drill before checking solution diff.', timeline: [{ at: 'Dec 27, 21:15', text: 'Moved from Backlog to In progress' }, { at: 'Dec 22, 10:00', text: 'Week 6 marked completed' }], meta: { Bucket: 'Academics', Track: '100xDevs', Target: 'Dec 30', Sync: 'seq 1038' } },
+      { id: 'campusiq-ship', bucket: 'project', typeLabel: 'Project', title: 'CampusIQ circular webhook contract', subtitle: 'Expose JSON feed for Triage v1b connector', when: 'This week', dateLabel: 'Jan 2', startPct: 48, widthPct: 40, milestone: false, status: 'Planned', priority: 'Normal', seq: '1034', drivePath: 'github.com/TanmayJain-dev/CampusIQ', summary: 'Connect existing CampusIQ GGSIPU scraper output directly into Triage Universal Inbox without rebuilding the scraper.', timeline: [{ at: 'Dec 26, 19:00', text: 'Linked TJStats slug campusiq' }, { at: 'Dec 20, 14:20', text: 'Production deploy verified on Vercel' }], meta: { Bucket: 'Engineering', Host: 'Vercel', Sync: 'seq 1034', Stats: 'TJStats live' } },
+      { id: 'gsoc-followup', bucket: 'career', typeLabel: 'Follow-up', title: 'GSoC mentor intro thread', subtitle: 'Waiting 6 days · Draft follow-up ready via Gmail Web', when: 'This week', dateLabel: 'Dec 29', startPct: 30, widthPct: 24, milestone: false, status: 'Waiting', priority: 'Normal', seq: '1030', drivePath: 'Gmail thread · read-only ref', summary: 'Flagged by Follow-Up Radar after 5 days without reply. Opens pre-filled Gmail compose link; Triage never sends email automatically.', timeline: [{ at: 'Dec 22, 13:45', text: 'Initial intro email sent from jainptanmay@gmail.com' }, { at: 'Dec 27, 09:00', text: 'Marked stale by 5-day radar rule' }], meta: { Bucket: 'Career', Age: '6 days', Action: 'Draft link', Sync: 'seq 1030' } },
+      { id: 'aegis-defense', bucket: 'career', typeLabel: 'Mastery', title: 'Aegis Command interview defense drill', subtitle: 'Defend FastAPI pipeline & state model cold', when: 'Upcoming', dateLabel: 'Jan 5', startPct: 62, widthPct: 30, milestone: true, status: 'Scheduled', priority: 'Normal', seq: '1027', drivePath: 'github.com/TanmayJain-dev/Aegis-Command', summary: 'Zero-AI walkthrough via code-mentor covering architecture trade-offs, DB failure modes, and latency bounds.', timeline: [{ at: 'Dec 18, 22:00', text: 'Production URL aegis-command-ui.vercel.app verified' }], meta: { Bucket: 'Career', Track: 'code-mentor', Confidence: '3 / 5', Sync: 'seq 1027' } }
+    ];
+
+    const PROJECTS = [
+      { name: 'CampusIQ', domain: 'College', repo: 'TanmayJain-dev/CampusIQ', stats: 'Live', updated: '2d ago' },
+      { name: 'BrineLock', domain: 'Engineering', repo: 'TanmayJain-dev/BrineLock', stats: 'Pending', updated: '4h ago' },
+      { name: 'Aegis_Command', domain: 'Engineering', repo: 'TanmayJain-dev/Aegis-Command', stats: 'Live', updated: '6d ago' },
+      { name: 'EquiWatch', domain: 'Engineering', repo: 'TanmayJain-dev/EquiWatch', stats: 'Live', updated: '9d ago' },
+      { name: 'Topos_AI', domain: 'Engineering', repo: 'TanmayJain-dev/Topos_AI', stats: 'Live', updated: '12d ago' },
+      { name: 'KoshPramaan', domain: 'Engineering', repo: 'TanmayJain-dev/KoshPramaan', stats: 'Live', updated: '12d ago' },
+      { name: 'TJStats', domain: 'Infra', repo: 'TanmayJain-dev/TJStats', stats: 'Hub', updated: '1d ago' },
+      { name: 'CalcMethods', domain: 'College', repo: 'TanmayJain-dev/calcmethods', stats: 'Live', updated: '8d ago' },
+      { name: 'Portfolio', domain: 'Career', repo: 'TanmayJain-dev/tanmay-portfolio', stats: 'Live', updated: '14d ago' }
+    ];
+
+    let state = { theme: 'obsidian', device: 'desktop', lowRam: false, view: 'timeline', bucket: 'all', items: [...INITIAL_ITEMS], selectedId: 'mait-notice', aiApproved: false };
+
+    function dotColor(b) { return b === 'academic' ? 'var(--t-dot-acad)' : b === 'project' ? 'var(--t-dot-eng)' : 'var(--t-dot-career)'; }
+    function setTheme(t) { state.theme = t; document.getElementById('desktop-frame').setAttribute('data-theme', t); document.querySelector('#phone-frame .triage-shell').setAttribute('data-theme', t); updateControls(); }
+    function setDevice(d) { state.device = d; document.getElementById('desktop-frame').classList.toggle('hidden', d !== 'desktop'); document.getElementById('phone-frame').classList.toggle('hidden', d !== 'phone'); updateControls(); if (d === 'phone') renderPhone(); }
+    function toggleLowRam() {
+      state.lowRam = !state.lowRam;
+      document.getElementById('desktop-frame').classList.toggle('low-ram-mode', state.lowRam);
+      document.querySelector('#phone-frame .triage-shell').classList.toggle('low-ram-mode', state.lowRam);
+      document.getElementById('ctl-lowram').textContent = state.lowRam ? 'Glass: Off (Low RAM)' : 'Glass: On';
+    }
+    function updateControls() {
+      const a = 'bg-[var(--primary)] text-[var(--primary-foreground)]', i = 'text-[var(--muted-foreground)]';
+      ['obsidian', 'paper'].forEach((t) => document.getElementById('ctl-' + t).className = 'px-3 py-1 rounded-md font-medium ease-triage transition-colors ' + (state.theme === t ? a : i));
+      ['desktop', 'phone'].forEach((d) => document.getElementById('ctl-' + d).className = 'px-3 py-1 rounded-md font-medium ease-triage transition-colors ' + (state.device === d ? a : i));
+    }
+    function setView(v) { state.view = v; render(); }
+    function filterBucket(b) { state.bucket = b; render(); }
+    function selectItem(id) { state.selectedId = id; renderInspector(); highlightRows(); }
+    function filteredItems() { return state.bucket === 'all' ? state.items : state.items.filter((x) => x.bucket === state.bucket); }
+    function highlightRows() {
+      document.querySelectorAll('[data-row-id]').forEach((el) => {
+        const s = el.getAttribute('data-row-id') === state.selectedId;
+        el.style.backgroundColor = s ? 'var(--t-row-active)' : 'transparent';
+        el.style.boxShadow = s ? 'var(--t-specular)' : 'none';
+      });
+    }
+    function renderNav() {
+      document.querySelectorAll('.nav-btn').forEach((btn) => {
+        const a = btn.getAttribute('data-nav') === state.view;
+        btn.style.background = a ? 'var(--t-surface)' : 'transparent';
+        btn.style.color = a ? 'var(--t-ink-1)' : 'var(--t-ink-2)';
+        btn.style.border = a ? '1px solid var(--t-line-strong)' : '1px solid transparent';
+        btn.style.boxShadow = a ? 'var(--t-specular)' : 'none';
+      });
+      document.getElementById('cnt-all').textContent = String(state.items.length);
+      document.getElementById('nav-attn-count').textContent = String(state.items.filter((x) => x.when === 'Now' || x.status === 'Review').length);
+    }
+    function renderTimeline(items) {
+      return `
+        <div class="px-6 py-4 space-y-5">
+          <div class="flex items-center text-xs font-mono-num pb-3" style="border-bottom: 1px solid var(--t-line); color: var(--t-ink-3);">
+            <div class="w-[230px] shrink-0">Item</div>
+            <div class="flex-1 grid grid-cols-5">
+              <span>Dec 24</span><span style="color: var(--t-accent-text);">Dec 28 · Today</span><span>Jan 1</span><span>Jan 4</span><span class="text-right">Jan 8</span>
+            </div>
+          </div>
+          <div class="relative">
+            <div class="pointer-events-none absolute top-0 bottom-0" style="left: calc(230px + 25%); width: 1px; background-color: var(--t-accent); opacity: 0.8;"></div>
+            <div>
+              ${items.map((item) => `
+                <button type="button" data-row-id="${item.id}" onclick="selectItem('${item.id}')"
+                  class="w-full py-3 px-2 -mx-2 rounded-[8px] flex items-center text-left ease-triage transition-colors"
+                  style="border-bottom: 1px solid var(--t-line); background-color: ${item.id === state.selectedId ? 'var(--t-row-active)' : 'transparent'}; box-shadow: ${item.id === state.selectedId ? 'var(--t-specular)' : 'none'};">
+                  <div class="w-[230px] shrink-0 pr-4 min-w-0">
+                    <div class="flex items-center gap-2 min-w-0"><span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: ${dotColor(item.bucket)};"></span><span class="text-[13px] font-medium truncate">${item.title}</span></div>
+                    <div class="text-xs font-mono-num pl-3.5 mt-0.5 truncate" style="color: var(--t-ink-3);">${item.typeLabel} · ${item.dateLabel}</div>
+                  </div>
+                  <div class="flex-1 relative h-7 flex items-center">
+                    <div class="absolute h-6 rounded-[5px] flex items-center px-2.5 text-xs truncate"
+                      style="left: ${item.startPct}%; width: ${item.widthPct}%; background-color: ${item.id === state.selectedId ? 'var(--t-accent-soft)' : 'var(--t-surface)'}; border: 1px solid ${item.id === state.selectedId ? 'var(--t-accent-border)' : 'var(--t-line-strong)'}; border-left: 2px solid ${item.id === state.selectedId ? 'var(--t-accent)' : dotColor(item.bucket)}; box-shadow: var(--t-specular);">
+                      ${item.milestone ? '<span class="w-2 h-2 rotate-45 inline-block mr-2 shrink-0" style="background: var(--t-accent);"></span>' : ''}
+                      <span class="truncate">${item.status}</span>
+                    </div>
+                  </div>
+                </button>`).join('')}
+            </div>
+          </div>
+        </div>`;
+    }
+    function renderAttention(items) {
+      return `<div class="px-6 py-4 space-y-6">${['Now', 'This week', 'Upcoming'].map((g) => {
+        const list = items.filter((i) => i.when === g);
+        if (!list.length) return '';
+        return `<section class="space-y-1"><div class="text-xs font-medium px-2 pb-2" style="color: var(--t-ink-3);">${g}</div><div style="border-top: 1px solid var(--t-line);">${list.map((item) => `
+          <button type="button" data-row-id="${item.id}" onclick="selectItem('${item.id}')" class="w-full px-2 py-3 rounded-[6px] flex items-center justify-between gap-4 text-left ease-triage transition-colors" style="border-bottom: 1px solid var(--t-line); background-color: ${item.id === state.selectedId ? 'var(--t-row-active)' : 'transparent'};">
+            <div class="flex items-start gap-3 min-w-0"><span class="mt-1.5 w-2 h-2 rounded-full shrink-0" style="background: ${dotColor(item.bucket)};"></span><div class="min-w-0"><div class="text-[13px] font-medium truncate">${item.title}</div><div class="text-xs truncate mt-0.5" style="color: var(--t-ink-3);">${item.subtitle}</div></div></div>
+            <div class="flex items-center gap-3 shrink-0"><span class="text-xs font-mono-num" style="color: var(--t-ink-3);">${item.typeLabel}</span><span class="text-xs font-mono-num w-14 text-right" style="color: var(--t-ink-2);">${item.dateLabel}</span></div>
+          </button>`).join('')}</div></section>`;
+      }).join('')}</div>`;
+    }
+    function renderNotesSplit() {
+      return `<div class="grid grid-cols-1 xl:grid-cols-2 h-full" style="min-height: 600px;">
+        <article class="p-8 space-y-5 overflow-y-auto subtle-scroll" style="border-right: 1px solid var(--t-line);">
+          <div class="flex items-center justify-between text-xs font-mono-num" style="color: var(--t-ink-3);"><span>Triage/Academics/DM-Midterm.md</span><span>Exported to Obsidian</span></div>
+          <h2 class="text-[20px] font-medium tracking-[-0.015em]">Discrete Math — Unit 3 Plan</h2>
+          <p class="text-[14px] leading-relaxed max-w-[62ch]" style="color: var(--t-ink-2);">Notice updated on Dec 28 moved Unit 3 graph theory from mid-term paper into the Jan 6 quiz slot. Focus practice strictly on planar graphs, Euler paths, and shortest-path proofs before Jan 4 submission.</p>
+          <div class="pt-2 space-y-1 text-[13px]" style="border-top: 1px solid var(--t-line);">
+            <div class="flex items-center justify-between py-2"><span>Assignment PDF (Q1–Q6 hand proofs)</span><span class="font-mono-num text-xs" style="color: var(--t-accent-text);">Due Jan 4</span></div>
+            <div class="flex items-center justify-between py-2" style="border-top: 1px solid var(--t-line);"><span>Room allocation change</span><span class="font-mono-num text-xs" style="color: var(--t-ink-3);">402 (was 311)</span></div>
+            <div class="flex items-center justify-between py-2" style="border-top: 1px solid var(--t-line);"><span>Past paper PDF cached offline</span><span class="font-mono-num text-xs" style="color: var(--t-ok);">Ready</span></div>
+          </div>
+        </article>
+        <div class="p-6 flex flex-col gap-4">
+          <div class="flex items-center justify-between text-xs font-mono-num" style="color: var(--t-ink-3);"><span class="truncate">MAIT-Sem4-Datesheet.pdf</span><span>Page 1 / 4 · Range 206</span></div>
+          <div class="flex-1 rounded-[10px] p-6 space-y-4 overflow-hidden" style="background-color: rgba(250, 249, 246, 0.94); color: #1B1A18; border: 1px solid rgba(255,255,255,0.22); box-shadow: 0 12px 32px rgba(0,0,0,0.25);">
+            <div class="pb-3 flex items-center justify-between text-xs" style="border-bottom: 1px solid #DDD8CE; color: #5C584F;"><span>Maharaja Agrasen Institute of Technology</span><span class="font-mono-num">Ref: 2026/CSE/04</span></div>
+            <div class="text-[15px] font-medium">Revised Mid-Term Schedule — B.Tech CSE</div>
+            <div class="space-y-2 text-xs font-mono-num">
+              <div class="flex justify-between py-2" style="border-bottom: 1px solid #E9E4DA;"><span>CIC-209 · Discrete Mathematics</span><span>06 Jan · 09:30</span></div>
+              <div class="flex justify-between py-2" style="border-bottom: 1px solid #E9E4DA;"><span>CIC-211 · Data Structures Lab</span><span>08 Jan · 11:00</span></div>
+              <div class="flex justify-between py-2 px-2 rounded-[4px]" style="background: rgba(135,94,26,0.12);"><span>Update · Room 402 (Block 4)</span><span>Verified diff</span></div>
+            </div>
+            <div class="pt-4 text-xs" style="color: #6B675E;">Cached in IndexedDB keyed by (drive_file_id, modifiedTime) for instant offline reading.</div>
+          </div>
+        </div>
+      </div>`;
+    }
+    function renderProjectsTable() {
+      return `<div class="px-6 py-4 space-y-4">
+        <div class="flex items-center justify-between text-xs" style="color: var(--t-ink-3);"><span>Showing ${PROJECTS.length} active repositories synced via GitHub + Vercel</span><div class="flex items-center gap-3 font-mono-num"><span>Filter</span><span>Sort</span><span>Options</span></div></div>
+        <div style="border-top: 1px solid var(--t-line);">
+          <div class="grid grid-cols-12 py-2.5 px-2 text-xs font-medium" style="border-bottom: 1px solid var(--t-line); color: var(--t-ink-3);"><span class="col-span-3">Project</span><span class="col-span-2">Domain</span><span class="col-span-4">Repository</span><span class="col-span-2">TJStats</span><span class="col-span-1 text-right">Seen</span></div>
+          ${PROJECTS.map((p) => `<div class="grid grid-cols-12 py-2.5 px-2 text-[13px] items-center" style="border-bottom: 1px solid var(--t-line);"><span class="col-span-3 font-medium truncate">${p.name}</span><span class="col-span-2 text-xs" style="color: var(--t-ink-2);">${p.domain}</span><span class="col-span-4 text-xs font-mono-num truncate" style="color: var(--t-ink-3);">${p.repo}</span><span class="col-span-2 text-xs font-mono-num" style="color: ${p.stats === 'Live' || p.stats === 'Hub' ? 'var(--t-ok)' : 'var(--t-ink-3)'};">${p.stats}</span><span class="col-span-1 text-xs font-mono-num text-right" style="color: var(--t-ink-3);">${p.updated}</span></div>`).join('')}
+        </div>
+      </div>`;
+    }
+    function renderInspector() {
+      const item = state.items.find((x) => x.id === state.selectedId) || state.items[0];
+      document.getElementById('inspector-pane').innerHTML = `
+        <div class="space-y-2.5">
+          <div class="flex items-center justify-between text-xs font-mono-num">
+            <span class="px-2 py-0.5 rounded-[5px] flex items-center gap-1.5" style="background: var(--t-accent-soft); border: 1px solid var(--t-accent-border); color: var(--t-accent-text); box-shadow: var(--t-specular);"><span class="w-1.5 h-1.5 rounded-full" style="background: var(--t-accent);"></span>${item.typeLabel}</span>
+            <span style="color: var(--t-ink-3);">${item.priority}</span>
+          </div>
+          <h2 class="text-[16px] font-medium leading-snug tracking-[-0.01em]">${item.title}</h2>
+          <p class="text-[13px] leading-relaxed" style="color: var(--t-ink-2);">${item.summary}</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="openAiConsole()" class="flex-1 h-8 rounded-[8px] text-xs font-medium ease-triage transition-opacity hover:opacity-90" style="background-color: var(--t-accent); color: var(--t-accent-ink); box-shadow: inset 0 1px 0 rgba(255,255,255,0.32);">Review with AI</button>
+          <button type="button" onclick="setView('notes')" class="h-8 px-3 rounded-[8px] text-xs ease-triage transition-colors" style="border: 1px solid var(--t-line-strong); background: var(--t-surface); color: var(--t-ink-2); box-shadow: var(--t-specular);">Open PDF</button>
+        </div>
+        <div class="space-y-3 pt-4" style="border-top: 1px solid var(--t-line);"><div class="text-xs font-medium" style="color: var(--t-ink-3);">Timeline</div><div class="space-y-3">${item.timeline.map((ev) => `<div class="space-y-0.5"><div class="text-xs">${ev.text}</div><div class="text-xs font-mono-num" style="color: var(--t-ink-3);">${ev.at}</div></div>`).join('')}</div></div>
+        <div class="space-y-2 pt-4 mt-auto" style="border-top: 1px solid var(--t-line);"><div class="text-xs font-medium" style="color: var(--t-ink-3);">Metadata</div><div class="space-y-2 text-xs">${Object.entries(item.meta).map(([k, v]) => `<div class="flex items-center justify-between gap-2"><span style="color: var(--t-ink-3);">${k}</span><span class="font-mono-num truncate">${v}</span></div>`).join('')}</div><div class="pt-2 text-xs font-mono-num break-all" style="color: var(--t-ink-3);">${item.drivePath}</div></div>`;
+    }
+    function renderPhone() {
+      const attn = state.items.filter((i) => i.when === 'Now' || i.status === 'Review');
+      const evening = state.items.filter((i) => i.when === 'This week');
+      document.getElementById('phone-attention-list').innerHTML = attn.map((item) => `<div class="py-3 flex items-start gap-3" style="border-top: 1px solid var(--t-line);"><span class="mt-1 w-4 h-4 rounded-[4px] shrink-0" style="border: 1.5px solid var(--t-line-strong);"></span><div class="min-w-0 flex-1"><div class="text-[14px] font-medium leading-snug">${item.title}</div><div class="text-xs mt-0.5" style="color: var(--t-accent-text);">${item.typeLabel} · ${item.dateLabel}</div></div></div>`).join('');
+      document.getElementById('phone-evening-list').innerHTML = evening.map((item) => `<div class="py-2.5 flex items-start gap-3" style="border-top: 1px solid var(--t-line);"><span class="mt-1 w-4 h-4 rounded-[4px] shrink-0" style="border: 1.5px solid var(--t-line-strong);"></span><div class="min-w-0 flex-1"><div class="text-[14px]">${item.title}</div><div class="text-xs font-mono-num mt-0.5" style="color: var(--t-ink-3);">${item.dateLabel}</div></div></div>`).join('');
+    }
+    function render() {
+      renderNav();
+      const items = filteredItems();
+      const c = document.getElementById('main-canvas'), t = document.getElementById('view-title'), m = document.getElementById('view-meta');
+      if (state.view === 'timeline') { t.textContent = 'December 2026'; m.textContent = 'Week 52 · MAIT Sem 4 prep'; c.innerHTML = renderTimeline(items); }
+      else if (state.view === 'attention') { t.textContent = 'Attention'; m.textContent = items.length + ' items across buckets'; c.innerHTML = renderAttention(items); }
+      else if (state.view === 'notes') { t.textContent = 'Notes & PDF'; m.textContent = '1-way export to ObsidianVault/Triage'; c.innerHTML = renderNotesSplit(); }
+      else { t.textContent = 'Projects'; m.textContent = 'GitHub + Vercel + TJStats'; c.innerHTML = renderProjectsTable(); }
+      renderInspector(); renderPhone();
+    }
+    function openAiConsole() {
+      document.getElementById('ai-console').classList.remove('hidden');
+      ['step-2-icon', 'step-3-icon', 'step-4-icon'].forEach((id) => { const el = document.getElementById(id); el.textContent = '›'; el.style.color = '#E6C280'; });
+      document.getElementById('ai-footer-status').textContent = 'Zod schema valid · 0 destructive ops';
+      const btn = document.getElementById('ai-approve-btn'); btn.disabled = false; btn.innerHTML = 'Approve 3 ops <span class="font-mono-num ml-1" style="opacity: 0.72;">↵</span>';
+    }
+    function closeAiConsole() { document.getElementById('ai-console').classList.add('hidden'); }
+    function approveAiPlan() {
+      const btn = document.getElementById('ai-approve-btn'); btn.disabled = true; btn.textContent = 'Executing';
+      ['step-2-icon', 'step-3-icon', 'step-4-icon'].forEach((id, i) => {
+        setTimeout(() => {
+          const el = document.getElementById(id); el.textContent = '✓'; el.style.color = '#50CC95';
+          if (i === 2) {
+            if (!state.aiApproved) {
+              state.items.unshift({ id: 'dm-unit3-added', bucket: 'academic', typeLabel: 'Deadline', title: 'DM Unit 3 assignment PDF', subtitle: 'Added from AI approval · GCal quiz Jan 6 queued', when: 'Now', dateLabel: 'Jan 4', startPct: 52, widthPct: 30, milestone: true, status: 'Approved', priority: 'High', seq: '1043', drivePath: 'ObsidianVault/Triage/Academics/DM-Unit3.md', summary: 'Committed atomically via ProposalPlan (seq 1043). Undo snapshot stored for instant rollback.', timeline: [{ at: 'Just now', text: 'Approved by Tanmay (3 ops executed)' }], meta: { Bucket: 'Academics', Subject: 'CIC-209', Sync: 'seq 1043', GCal: 'Queued' } });
+              state.selectedId = 'dm-unit3-added'; state.aiApproved = true;
+            }
+            document.getElementById('ai-footer-status').textContent = 'Committed seq 1043 · undo available';
+            setTimeout(() => { closeAiConsole(); render(); document.getElementById('undo-toast').classList.remove('hidden'); }, 320);
+          }
+        }, 180 * (i + 1));
+      });
+    }
+    function undoApprovedPlan() { state.items = state.items.filter((x) => x.id !== 'dm-unit3-added'); state.aiApproved = false; state.selectedId = 'mait-notice'; document.getElementById('undo-toast').classList.add('hidden'); render(); }
+    document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openAiConsole(); } else if (e.key === 'Escape') closeAiConsole(); else if (e.key === 'Enter' && !document.getElementById('ai-console').classList.contains('hidden')) approveAiPlan(); });
+    updateControls(); render();
+  </script>
+</body>
+</html>

@@ -1,0 +1,189 @@
+import type {
+  EntityType,
+  ProposalPlan,
+  SyncOp,
+  SyncPullResponse,
+  SyncPushResponse,
+} from '@triage/shared';
+
+export interface AuthStatus {
+  mode: 'live' | 'demo';
+  authenticated: boolean;
+  registrationOpen: boolean;
+  owner?: string;
+  deviceLabel?: string;
+}
+
+export async function checkApiHealthAndAuth(): Promise<AuthStatus> {
+  try {
+    const healthRes = await fetch('/api/health', { credentials: 'include' });
+    if (!healthRes.ok) {
+      return { mode: 'demo', authenticated: true, registrationOpen: false };
+    }
+    const health = (await healthRes.json()) as { dbBound?: boolean };
+    if (!health.dbBound) {
+      return { mode: 'demo', authenticated: true, registrationOpen: false };
+    }
+
+    const meRes = await fetch('/api/auth/me', { credentials: 'include' });
+    if (meRes.ok) {
+      const me = (await meRes.json()) as { owner?: string; deviceLabel?: string };
+      return {
+        mode: 'live',
+        authenticated: true,
+        registrationOpen: false,
+        owner: me.owner,
+        deviceLabel: me.deviceLabel,
+      };
+    }
+
+    const errData = (await meRes.json().catch(() => ({}))) as { registrationOpen?: boolean };
+    return {
+      mode: 'live',
+      authenticated: false,
+      registrationOpen: Boolean(errData.registrationOpen),
+    };
+  } catch {
+    return { mode: 'demo', authenticated: true, registrationOpen: false };
+  }
+}
+
+export async function apiPushOps(
+  deviceId: string,
+  ops: SyncOp[]
+): Promise<{ status: number; data?: SyncPushResponse }> {
+  const res = await fetch('/api/sync/push', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId, ops }),
+  });
+  if (!res.ok) return { status: res.status };
+  return { status: res.status, data: (await res.json()) as SyncPushResponse };
+}
+
+export async function apiPullChanges(
+  sinceSeq: number,
+  limit = 100,
+  highWater?: number
+): Promise<{ status: number; data?: SyncPullResponse }> {
+  const params = new URLSearchParams({
+    since: String(sinceSeq),
+    limit: String(limit),
+  });
+  if (highWater !== undefined) {
+    params.set('highWater', String(highWater));
+  }
+  const res = await fetch(`/api/sync/pull?${params.toString()}`, {
+    credentials: 'include',
+  });
+  if (!res.ok) return { status: res.status };
+  return { status: res.status, data: (await res.json()) as SyncPullResponse };
+}
+
+export async function apiGetSnapshot(): Promise<{
+  highWaterSeq: number;
+  entities: Record<EntityType, Record<string, unknown>[]>;
+} | null> {
+  const res = await fetch('/api/sync/snapshot', { credentials: 'include' });
+  if (!res.ok) return null;
+  return (await res.json()) as {
+    highWaterSeq: number;
+    entities: Record<EntityType, Record<string, unknown>[]>;
+  };
+}
+
+export async function apiResolveConflict(
+  conflictItemId: string,
+  resolution: 'keep_server' | 'apply_mine' | 'keep_both'
+): Promise<boolean> {
+  const res = await fetch(`/api/sync/conflicts/${encodeURIComponent(conflictItemId)}/resolve`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resolution }),
+  });
+  return res.ok;
+}
+
+export async function apiPreviewAi(
+  rawText: string,
+  userPrompt: string
+): Promise<{ outboundPreview: string; externalProvider: string; privacyNotice: string }> {
+  try {
+    const res = await fetch('/api/ai/preview', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rawText, userPrompt }),
+    });
+    if (res.ok) {
+      return (await res.json()) as {
+        outboundPreview: string;
+        externalProvider: string;
+        privacyNotice: string;
+      };
+    }
+  } catch {
+    // fallback to local preview in demo mode
+  }
+  return {
+    outboundPreview: [
+      'SYSTEM: You are Triage, a strict single-user personal planner.',
+      `USER PROMPT: ${userPrompt}`,
+      '---',
+      rawText.trim(),
+    ].join('\n'),
+    externalProvider: 'local-demo-preview',
+    privacyNotice:
+      'Free hosted LLMs may log or review prompts. Only confirm for public circulars or redacted text.',
+  };
+}
+
+export async function apiProposeAi(
+  rawText: string,
+  userPrompt: string
+): Promise<{ proposalId: string; model: string; plan: ProposalPlan } | null> {
+  try {
+    const res = await fetch('/api/ai/propose', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rawText,
+        userPrompt,
+        userConfirmedExternalSend: true,
+      }),
+    });
+    if (res.ok) {
+      return (await res.json()) as { proposalId: string; model: string; plan: ProposalPlan };
+    }
+  } catch {
+    // caller handles local demo fallback
+  }
+  return null;
+}
+
+export async function apiExecuteProposal(proposalId: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/ai/proposals/${encodeURIComponent(proposalId)}/execute`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function apiUndoProposal(proposalId: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/ai/proposals/${encodeURIComponent(proposalId)}/undo`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "@triage/api",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@triage/shared": "workspace:*",
+    "@simplewebauthn/server": "^13.1.2",
+    "drizzle-orm": "^0.44.2",
+    "hono": "^4.8.2",
+    "pg": "^8.16.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250610.0",
+    "@types/pg": "^8.15.4",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.20.0"
+  }
+}
