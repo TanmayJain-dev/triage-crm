@@ -14,6 +14,7 @@ import type { AppHonoEnv } from './auth/routes.ts';
 import { telegramWebhookRoutes } from './webhooks/telegram.ts';
 import { gmailWebhookRoutes } from './webhooks/gmail.ts';
 import { aiRoutes } from './ai/routes.ts';
+import { driveRoutes } from './drive/routes.ts';
 
 const MAX_API_BODY_BYTES = 1_048_576; // 1 MB hard cap before JSON parse
 
@@ -76,6 +77,7 @@ app.route('/api/auth', authRoutes);
 app.route('/api/webhooks/telegram', telegramWebhookRoutes);
 app.route('/api/webhooks/gmail', gmailWebhookRoutes);
 app.route('/api/ai', aiRoutes);
+app.route('/api/drive', driveRoutes);
 
 const syncRoutes = new Hono<AppHonoEnv>();
 syncRoutes.use('*', requireAuth);

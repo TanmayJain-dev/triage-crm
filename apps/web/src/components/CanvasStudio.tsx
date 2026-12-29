@@ -969,8 +969,8 @@ export default function CanvasStudio({
                 document.body
               )}
 
-            {/* tldraw Canvas — Hobby watermark kept completely untouched! */}
-            <div className="flex-1 min-h-0 relative overflow-hidden triage-canvas-host">
+            {/* tldraw Canvas — isolated stacking context keeps Page 1 / toolbars below Triage drawers; watermark untouched */}
+            <div className="flex-1 min-h-0 relative isolate z-0 overflow-hidden triage-canvas-host">
               <Tldraw
                 key={activeCanvas.id}
                 shapeUtils={shapeUtils}

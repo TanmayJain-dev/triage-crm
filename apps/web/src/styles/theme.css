@@ -148,7 +148,11 @@ button:active:not(:disabled) {
   color: var(--t-ink-3);
 }
 
-/* Tint tldraw canvas surface to match Warm Obsidian / Paper (watermark untouched!) */
+/* Tint tldraw canvas surface to match Warm Obsidian / Paper & trap internal z-indexes (watermark untouched!) */
+.triage-canvas-host {
+  isolation: isolate;
+}
+
 .triage-canvas-host .tl-background {
   background-color: var(--t-bg);
 }

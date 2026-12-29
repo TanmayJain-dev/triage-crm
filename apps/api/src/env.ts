@@ -22,6 +22,9 @@ export interface Env {
   ENCRYPTION_KEY_V1?: string;
   OWNER_PASSWORD?: string;
   BOOTSTRAP_SECRET?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_DRIVE_REDIRECT_URI?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
 }

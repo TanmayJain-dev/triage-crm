@@ -14,7 +14,8 @@ import {
 import { formatRelativeTime, isCanvasNote } from '@triage/shared';
 import type { Note } from '@triage/shared';
 import { clearDraft, getDraft, getNoteById, saveDraftStrict } from '../db/dexie.ts';
-import { fetchDriveFileBlobUrl, hasValidDriveToken } from '../lib/drive.ts';
+import { getDriveFileContentUrl, getDriveStatus, listDriveFiles } from '../lib/drive.ts';
+import type { DriveFileSummary } from '../lib/drive.ts';
 import { Select } from './Select.tsx';
 
 interface NotesPdfViewProps {
@@ -103,7 +104,10 @@ export function NotesPdfView({
   const [pdfPaneOpen, setPdfPaneOpen] = useState(false);
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   const [pdfFilename, setPdfFilename] = useState<string>('');
-  const [driveFileIdInput, setDriveFileIdInput] = useState('');
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [driveQuery, setDriveQuery] = useState('');
+  const [driveFiles, setDriveFiles] = useState<DriveFileSummary[]>([]);
+  const [driveLoading, setDriveLoading] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
@@ -134,9 +138,29 @@ export function NotesPdfView({
   // Separate effect for PDF Blob URL cleanup (NEVER cancels pending note autosave!)
   useEffect(() => {
     return () => {
-      if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
+      if (pdfBlobUrl && pdfBlobUrl.startsWith('blob:')) URL.revokeObjectURL(pdfBlobUrl);
     };
   }, [pdfBlobUrl]);
+
+  useEffect(() => {
+    if (!pdfPaneOpen) return;
+    let active = true;
+    void getDriveStatus().then((st) => {
+      if (!active) return;
+      setDriveConnected(st.connected);
+      if (st.connected) {
+        setDriveLoading(true);
+        void listDriveFiles({ pageSize: 15 }).then((res) => {
+          if (!active) return;
+          setDriveLoading(false);
+          if (res.ok) setDriveFiles(res.files);
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [pdfPaneOpen]);
 
   // Flush pending note edits on unmount, pagehide, and visibilitychange
   useEffect(() => {
@@ -232,17 +256,15 @@ export function NotesPdfView({
 
   const handleLoadDrivePdf = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!driveFileIdInput.trim()) return;
     setDriveError(null);
-    try {
-      // Stable cache key (no new Date().toISOString() cache bust!)
-      const res = await fetchDriveFileBlobUrl(driveFileIdInput.trim());
-      if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
-      setPdfBlobUrl(res.blobUrl);
-      setPdfFilename(`Drive PDF (${driveFileIdInput.trim().slice(0, 12)})`);
-    } catch (err) {
-      setDriveError(err instanceof Error ? err.message : 'Unable to fetch Drive PDF');
+    setDriveLoading(true);
+    const res = await listDriveFiles({ query: driveQuery.trim() || undefined, pageSize: 15 });
+    setDriveLoading(false);
+    if (!res.ok) {
+      setDriveError(res.error ?? 'Could not search Google Drive.');
+      return;
     }
+    setDriveFiles(res.files);
   };
 
   return (
@@ -553,24 +575,61 @@ export function NotesPdfView({
             </div>
           </div>
 
-          {hasValidDriveToken() && (
-            <form onSubmit={(e) => void handleLoadDrivePdf(e)} className="flex gap-1.5">
-              <input
-                type="text"
-                value={driveFileIdInput}
-                onChange={(e) => setDriveFileIdInput(e.target.value)}
-                placeholder="Google Drive file ID"
-                className="flex-1 h-7 px-2.5 rounded-[6px] text-xs font-mono-num"
-                style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-              />
-              <button
-                type="submit"
-                className="h-7 px-2.5 rounded-[6px] text-xs font-medium cursor-pointer"
-                style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
-              >
-                Fetch
-              </button>
-            </form>
+          {driveConnected && (
+            <div className="space-y-2">
+              <form onSubmit={(e) => void handleLoadDrivePdf(e)} className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={driveQuery}
+                  onChange={(e) => setDriveQuery(e.target.value)}
+                  placeholder="Search Google Drive…"
+                  className="flex-1 min-w-0 h-7 px-2.5 rounded-[6px] text-xs"
+                  style={{
+                    backgroundColor: 'var(--t-surface)',
+                    color: 'var(--t-ink-1)',
+                    border: '1px solid var(--t-line)',
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="h-7 px-2.5 rounded-[6px] text-xs font-medium cursor-pointer"
+                  style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                >
+                  {driveLoading ? '…' : 'Search'}
+                </button>
+              </form>
+              {driveFiles.length > 0 && !pdfBlobUrl && (
+                <div
+                  className="max-h-36 overflow-y-auto subtle-scroll rounded-[6px] divide-y text-xs"
+                  style={{ border: '1px solid var(--t-line)' }}
+                >
+                  {driveFiles
+                    .filter(
+                      (f) =>
+                        f.mimeType === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+                    )
+                    .slice(0, 8)
+                    .map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => {
+                          if (pdfBlobUrl && pdfBlobUrl.startsWith('blob:')) {
+                            URL.revokeObjectURL(pdfBlobUrl);
+                          }
+                          setPdfBlobUrl(getDriveFileContentUrl(f.id));
+                          setPdfFilename(f.name);
+                          setDriveError(null);
+                        }}
+                        className="w-full px-2.5 py-1.5 text-left truncate row-hover cursor-pointer"
+                        style={{ color: 'var(--t-ink-1)' }}
+                      >
+                        {f.name}
+                      </button>
+                    ))}
+                </div>
+              )}
+            </div>
           )}
 
           {driveError && (

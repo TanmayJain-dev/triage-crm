@@ -15,7 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import type { OutboxRecord, RejectedOpRecord } from '../db/dexie.ts';
-import { clearDriveAccessToken, hasValidDriveToken, setDriveAccessToken } from '../lib/drive.ts';
+import { disconnectDrive, getDriveStatus, startDriveConnect } from '../lib/drive.ts';
+import type { DriveStatus } from '../lib/drive.ts';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -61,17 +62,22 @@ export function SettingsDrawer({
   onExportObsidianJson,
 }: SettingsDrawerProps) {
   const prefersReducedMotion = useReducedMotion();
-  const [driveTokenInput, setDriveTokenInput] = useState('');
-  const [driveConnected, setDriveConnected] = useState(hasValidDriveToken());
+  const [driveStatus, setDriveStatus] = useState<DriveStatus | null>(null);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [confirmDisconnectDrive, setConfirmDisconnectDrive] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
   useEffect(() => {
-    if (open) {
-      setDriveConnected(hasValidDriveToken());
-      setStatusMsg(null);
+    if (!open) return;
+    setStatusMsg(null);
+    setConfirmDisconnectDrive(false);
+    if (mode === 'live') {
+      void getDriveStatus().then(setDriveStatus);
+    } else {
+      setDriveStatus({ configured: false, connected: false });
     }
-  }, [open]);
+  }, [open, mode]);
 
   const exportRejectedJson = () => {
     const blob = new Blob([JSON.stringify({ rejectedOps, stalledOps }, null, 2)], {
@@ -255,42 +261,118 @@ export function SettingsDrawer({
               <section className="space-y-2 text-xs">
                 <div className="font-medium flex items-center gap-1.5" style={{ color: 'var(--t-ink-3)' }}>
                   <HardDrive size={12} strokeWidth={1.5} />
-                  <span>Google Drive token</span>
+                  <span>Google Drive</span>
                 </div>
-                <div className="flex gap-2">
-                  <input
-                    type="password"
-                    placeholder="Paste Drive access token"
-                    value={driveTokenInput}
-                    onChange={(e) => setDriveTokenInput(e.target.value)}
-                    className="flex-1 min-w-0 h-8 px-2.5 rounded-[6px] font-mono-num text-xs"
-                    style={{
-                      backgroundColor: 'var(--t-surface)',
-                      color: 'var(--t-ink-1)',
-                      border: '1px solid var(--t-line)',
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (driveTokenInput.trim()) {
-                        setDriveAccessToken(driveTokenInput);
-                        setDriveTokenInput('');
-                        setDriveConnected(true);
-                      } else {
-                        clearDriveAccessToken();
-                        setDriveConnected(false);
-                      }
-                    }}
-                    className="h-8 px-3 rounded-[6px] font-medium cursor-pointer shrink-0"
-                    style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+
+                {!driveStatus ? (
+                  <div
+                    className="rounded-[7px] px-3 py-2.5 text-[11px]"
+                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-3)' }}
                   >
-                    {driveConnected ? 'Clear' : 'Set'}
-                  </button>
-                </div>
-                <p className="text-[11px] m-0" style={{ color: 'var(--t-ink-3)' }}>
-                  Kept in memory for this session only.
-                </p>
+                    Checking connection…
+                  </div>
+                ) : driveStatus.connected ? (
+                  <div
+                    className="rounded-[7px] p-3 space-y-2.5"
+                    style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: 'var(--t-ink-1)' }}>
+                        <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: 'var(--t-ok)' }} />
+                        <span>Connected</span>
+                      </span>
+                      <span className="text-[11px]" style={{ color: 'var(--t-ink-3)' }}>
+                        Full Drive access
+                      </span>
+                    </div>
+                    {driveStatus.email && (
+                      <div className="font-mono-num text-[11px] truncate" style={{ color: 'var(--t-ink-2)' }}>
+                        {driveStatus.email}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={driveBusy}
+                        onClick={() => startDriveConnect()}
+                        className="h-7 px-2.5 rounded-[6px] row-hover cursor-pointer"
+                        style={{ backgroundColor: 'var(--t-elevated)', color: 'var(--t-ink-1)' }}
+                      >
+                        Reconnect
+                      </button>
+                      {confirmDisconnectDrive ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={driveBusy}
+                            onClick={async () => {
+                              setDriveBusy(true);
+                              const ok = await disconnectDrive();
+                              setDriveBusy(false);
+                              setConfirmDisconnectDrive(false);
+                              if (ok) {
+                                setDriveStatus({ configured: true, connected: false });
+                                setStatusMsg('Google Drive disconnected.');
+                              } else {
+                                setStatusMsg('Could not disconnect Drive right now.');
+                              }
+                            }}
+                            className="h-7 px-2.5 rounded-[6px] font-medium cursor-pointer"
+                            style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+                          >
+                            Confirm disconnect
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDisconnectDrive(false)}
+                            className="h-7 px-2 rounded-[6px] row-hover cursor-pointer"
+                            style={{ color: 'var(--t-ink-3)' }}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDisconnectDrive(true)}
+                          className="h-7 px-2 rounded-[6px] row-hover cursor-pointer ml-auto"
+                          style={{ color: 'var(--t-danger)' }}
+                        >
+                          Disconnect
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : driveStatus.configured ? (
+                  <div
+                    className="rounded-[7px] p-3 space-y-2.5"
+                    style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
+                  >
+                    <p className="text-[11px] leading-relaxed m-0" style={{ color: 'var(--t-ink-2)' }}>
+                      Connect once with Google to browse, read, upload, and organize files across your Drive.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => startDriveConnect()}
+                      className="w-full h-8 px-3 rounded-[6px] font-medium cursor-pointer"
+                      style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                    >
+                      Connect Google Drive
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    className="rounded-[7px] p-3 space-y-1.5"
+                    style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
+                  >
+                    <div className="font-medium" style={{ color: 'var(--t-ink-2)' }}>
+                      Not connected yet
+                    </div>
+                    <p className="text-[11px] leading-relaxed m-0" style={{ color: 'var(--t-ink-3)' }}>
+                      One-click Google Drive sign-in needs OAuth credentials added to the Worker environment. No temporary tokens needed.
+                    </p>
+                  </div>
+                )}
               </section>
 
               <section className="space-y-2 text-xs">

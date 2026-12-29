@@ -388,6 +388,20 @@ export function App() {
 
       if (active && typeof window !== 'undefined') {
         const params = new URLSearchParams(window.location.search);
+        const driveState = params.get('drive');
+        if (driveState === 'connected') {
+          showToast('Google Drive connected with full access.', 'success');
+          params.delete('drive');
+          const clean = params.toString();
+          window.history.replaceState({}, '', clean ? `/?${clean}` : '/');
+        } else if (driveState === 'error') {
+          const reason = params.get('reason') ?? 'unknown';
+          showToast(`Could not connect Google Drive (${reason.replace(/_/g, ' ')}).`, 'error');
+          params.delete('drive');
+          params.delete('reason');
+          const clean = params.toString();
+          window.history.replaceState({}, '', clean ? `/?${clean}` : '/');
+        }
         if (params.get('inbox') === 'shared') {
           setView('attention');
           if (params.get('error') === '1') {
