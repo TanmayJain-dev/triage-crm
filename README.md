@@ -27,6 +27,7 @@ When no Neon/Hyperdrive database is bound, `apps/web` starts in **Local Demo Mod
 2. Apply `apps/api/src/db/migrations/0001_initial.sql`:
    ```bash
    psql "$DATABASE_URL" -f apps/api/src/db/migrations/0001_initial.sql
+   psql "$DATABASE_URL" -f apps/api/src/db/migrations/0002_auth_rate_limits.sql
    ```
 3. Create a dedicated read-only role `triage_backup_ro` for `scripts/backup-neon.sh`.
 

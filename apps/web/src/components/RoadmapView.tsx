@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
+  ArrowRight,
   ArrowUpDown,
   CheckCircle2,
   ChevronLeft,
@@ -65,13 +67,13 @@ export function RoadmapView({
   const [sortField, setSortField] = useState<SortField>('dueAt');
   const [sortAsc, setSortAsc] = useState(true);
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<ItemStatus | null>(null);
 
   const activeItems = useMemo(
     () => items.filter((i) => !i.deletedAt && i.status !== 'archived'),
     [items]
   );
 
-  // Dynamic timeline window centered on anchorDate (never hardcoded!)
   const spanDays = zoom === '2w' ? 14 : 30;
   const halfDays = Math.floor(spanDays / 2);
   const windowStart = useMemo(() => addDays(anchorDate, -Math.floor(halfDays / 2)), [anchorDate, halfDays]);
@@ -123,12 +125,11 @@ export function RoadmapView({
 
   return (
     <div className="px-5 md:px-8 py-4 space-y-5">
-      {/* Sub-header: Monica segmented switcher + contextual controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          className="inline-flex items-center rounded-[7px] p-0.5 text-xs"
-          style={{ backgroundColor: 'var(--t-surface)' }}
-        >
+      <div
+        className="flex flex-wrap items-center justify-between gap-3 pb-2"
+        style={{ borderBottom: '1px solid var(--t-line)' }}
+      >
+        <div className="flex items-center gap-5 text-xs">
           {(['timeline', 'kanban', 'table'] as RoadmapTab[]).map((t) => {
             const active = tab === t;
             return (
@@ -136,14 +137,21 @@ export function RoadmapView({
                 key={t}
                 type="button"
                 onClick={() => setTab(t)}
-                className="h-7 px-3 rounded-[6px] capitalize ease-triage transition-colors cursor-pointer"
+                className="relative pb-2 capitalize cursor-pointer"
                 style={{
-                  backgroundColor: active ? 'var(--t-elevated)' : 'transparent',
                   color: active ? 'var(--t-ink-1)' : 'var(--t-ink-3)',
                   fontWeight: active ? 500 : 400,
                 }}
               >
                 {t}
+                {active && (
+                  <motion.span
+                    layoutId="roadmap-tab-underline"
+                    className="absolute left-0 right-0 -bottom-[9px] h-[2px]"
+                    style={{ backgroundColor: 'var(--t-ink-1)' }}
+                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                  />
+                )}
               </button>
             );
           })}
@@ -177,11 +185,9 @@ export function RoadmapView({
               <span>Next</span>
               <ChevronRight size={13} strokeWidth={1.5} />
             </button>
-
             <span className="mx-1" style={{ color: 'var(--t-line-strong)' }}>
               |
             </span>
-
             {(['2w', '1m'] as ZoomMode[]).map((z) => (
               <button
                 key={z}
@@ -200,21 +206,19 @@ export function RoadmapView({
         )}
 
         {tab === 'table' && (
-          <div className="flex items-center gap-2">
-            <div
-              className="h-7 px-2.5 rounded-[6px] flex items-center gap-2 text-xs"
-              style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-2)' }}
-            >
-              <Search size={13} strokeWidth={1.5} style={{ color: 'var(--t-ink-3)' }} />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter table..."
-                className="bg-transparent w-36 focus:outline-none"
-                style={{ color: 'var(--t-ink-1)' }}
-              />
-            </div>
+          <div
+            className="h-7 px-2.5 rounded-[6px] flex items-center gap-2 text-xs"
+            style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-2)' }}
+          >
+            <Search size={13} strokeWidth={1.5} style={{ color: 'var(--t-ink-3)' }} />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter items..."
+              className="bg-transparent w-36"
+              style={{ color: 'var(--t-ink-1)' }}
+            />
           </div>
         )}
       </div>
@@ -239,10 +243,24 @@ export function RoadmapView({
 
             {activeItems.length === 0 ? (
               <div className="py-12 text-center text-xs" style={{ color: 'var(--t-ink-3)' }}>
-                No active items to plot. Capture an item with a due date to see it on the timeline.
+                No scheduled items yet. Add a due date to plot items on the timeline.
               </div>
             ) : (
               <div className="relative">
+                {/* Subtle vertical gridlines */}
+                {[20, 40, 60, 80].map((pct) => (
+                  <div
+                    key={pct}
+                    className="pointer-events-none absolute top-0 bottom-0"
+                    style={{
+                      left: `calc(260px + (100% - 260px) * ${pct / 100})`,
+                      width: '1px',
+                      backgroundColor: 'var(--t-line)',
+                      opacity: 0.5,
+                    }}
+                  />
+                ))}
+
                 {showTodayLine && (
                   <div
                     className="pointer-events-none absolute top-0 bottom-0 z-10"
@@ -335,7 +353,6 @@ export function RoadmapView({
                                 onShiftDueDate(item, -7);
                               }}
                               className="px-1 rounded row-hover"
-                              title="Shift -1 week"
                             >
                               -1w
                             </button>
@@ -346,7 +363,6 @@ export function RoadmapView({
                                 onShiftDueDate(item, -1);
                               }}
                               className="px-1 rounded row-hover"
-                              title="Shift -1 day"
                             >
                               -1d
                             </button>
@@ -357,7 +373,6 @@ export function RoadmapView({
                                 onShiftDueDate(item, 1);
                               }}
                               className="px-1 rounded row-hover"
-                              title="Shift +1 day"
                             >
                               +1d
                             </button>
@@ -368,7 +383,6 @@ export function RoadmapView({
                                 onShiftDueDate(item, 7);
                               }}
                               className="px-1 rounded row-hover"
-                              title="Shift +1 week"
                             >
                               +1w
                             </button>
@@ -386,23 +400,33 @@ export function RoadmapView({
 
       {/* KANBAN */}
       {tab === 'kanban' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-3.5">
           {KANBAN_COLUMNS.map((col) => {
             const colItems = activeItems.filter((i) => i.status === col.id);
+            const isOver = dragOverCol === col.id;
             return (
               <div
                 key={col.id}
-                onDragOver={(e) => e.preventDefault()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverCol(col.id);
+                }}
+                onDragLeave={() => setDragOverCol((prev) => (prev === col.id ? null : prev))}
                 onDrop={() => {
-                  if (!draggedId) return;
-                  const target = activeItems.find((i) => i.id === draggedId);
-                  if (target && target.status !== col.id) {
-                    onUpdateStatus(target, col.id);
+                  if (draggedId) {
+                    const target = activeItems.find((i) => i.id === draggedId);
+                    if (target && target.status !== col.id) {
+                      onUpdateStatus(target, col.id);
+                    }
                   }
                   setDraggedId(null);
+                  setDragOverCol(null);
                 }}
-                className="rounded-[8px] p-2.5 space-y-2 min-h-[260px]"
-                style={{ backgroundColor: 'var(--t-surface)' }}
+                className="rounded-[8px] p-2.5 space-y-2 min-h-[260px] ease-triage transition-colors"
+                style={{
+                  backgroundColor: 'var(--t-surface)',
+                  outline: isOver ? '1.5px solid var(--t-accent)' : '1px solid transparent',
+                }}
               >
                 <div className="flex items-center justify-between px-1 pb-1">
                   <span className="text-xs font-medium" style={{ color: 'var(--t-ink-2)' }}>
@@ -413,53 +437,63 @@ export function RoadmapView({
                   </span>
                 </div>
 
-                <div className="space-y-1.5">
-                  {colItems.map((item) => (
-                    <div
-                      key={item.id}
-                      draggable
-                      onDragStart={() => setDraggedId(item.id)}
-                      onClick={() => onSelect(item.id)}
-                      className="rounded-[6px] p-2.5 space-y-2 cursor-pointer row-hover"
-                      style={{
-                        backgroundColor:
-                          item.id === selectedId ? 'var(--t-active)' : 'var(--t-elevated)',
-                        border: '1px solid var(--t-line)',
-                      }}
-                    >
-                      <div className="text-[13px] leading-snug">{item.title}</div>
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono-num">
-                        <span className="flex items-center gap-1.5" style={{ color: 'var(--t-ink-3)' }}>
-                          <span
-                            className="w-1.5 h-1.5 rounded-full"
-                            style={{ backgroundColor: dotColor(item.bucket) }}
-                          />
-                          <span>{formatShortDate(item.dueAt)}</span>
-                        </span>
+                {colItems.length === 0 ? (
+                  <div className="py-8 text-center text-[11px]" style={{ color: 'var(--t-ink-3)' }}>
+                    {col.id === 'done' ? 'Completed items appear here' : 'Empty'}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {colItems.map((item) => (
+                      <div
+                        key={item.id}
+                        draggable
+                        onDragStart={() => setDraggedId(item.id)}
+                        onDragEnd={() => {
+                          setDraggedId(null);
+                          setDragOverCol(null);
+                        }}
+                        onClick={() => onSelect(item.id)}
+                        className="group rounded-[6px] p-2.5 space-y-2 cursor-pointer row-hover specular-top"
+                        style={{
+                          backgroundColor:
+                            item.id === selectedId ? 'var(--t-active)' : 'var(--t-elevated)',
+                          border: '1px solid var(--t-line)',
+                        }}
+                      >
+                        <div className="text-[13px] leading-snug">{item.title}</div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-mono-num">
+                          <span className="flex items-center gap-1.5" style={{ color: 'var(--t-ink-3)' }}>
+                            <span
+                              className="w-1.5 h-1.5 rounded-full"
+                              style={{ backgroundColor: dotColor(item.bucket) }}
+                            />
+                            <span>{formatShortDate(item.dueAt)}</span>
+                          </span>
 
-                        {col.id !== 'done' && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const nextIdx = Math.min(
-                                KANBAN_COLUMNS.length - 1,
-                                KANBAN_COLUMNS.findIndex((c) => c.id === col.id) + 1
-                              );
-                              const nextCol = KANBAN_COLUMNS[nextIdx];
-                              if (nextCol) onUpdateStatus(item, nextCol.id);
-                            }}
-                            className="px-1.5 py-0.5 rounded row-hover"
-                            style={{ color: 'var(--t-ink-3)' }}
-                            title="Advance stage"
-                          >
-                            Next →
-                          </button>
-                        )}
+                          {col.id !== 'done' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const nextIdx = Math.min(
+                                  KANBAN_COLUMNS.length - 1,
+                                  KANBAN_COLUMNS.findIndex((c) => c.id === col.id) + 1
+                                );
+                                const nextCol = KANBAN_COLUMNS[nextIdx];
+                                if (nextCol) onUpdateStatus(item, nextCol.id);
+                              }}
+                              className="opacity-0 group-hover:opacity-100 px-1.5 py-0.5 rounded row-hover flex items-center gap-0.5"
+                              style={{ color: 'var(--t-ink-2)' }}
+                              title="Move to next stage"
+                            >
+                              <ArrowRight size={11} strokeWidth={1.5} />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -471,7 +505,7 @@ export function RoadmapView({
         <div className="overflow-x-auto subtle-scroll">
           <div className="min-w-[640px]" style={{ borderTop: '1px solid var(--t-line)' }}>
             <div
-              className="grid grid-cols-12 py-2 px-2 text-[11px] font-medium uppercase tracking-[0.04em]"
+              className="grid grid-cols-12 py-2 px-2 text-xs font-medium"
               style={{ borderBottom: '1px solid var(--t-line)', color: 'var(--t-ink-3)' }}
             >
               <span className="col-span-5">Title</span>
@@ -482,7 +516,7 @@ export function RoadmapView({
                 onClick={() => toggleSort('priority')}
                 className="col-span-1 flex items-center gap-1 text-left cursor-pointer"
               >
-                <span>Pri</span>
+                <span>Priority</span>
                 <ArrowUpDown size={11} strokeWidth={1.5} />
               </button>
               <button
@@ -523,7 +557,10 @@ export function RoadmapView({
                         <Circle size={15} strokeWidth={1.5} />
                       )}
                     </button>
-                    <span className={isDone ? 'truncate line-through' : 'truncate'} style={{ color: isDone ? 'var(--t-ink-3)' : 'var(--t-ink-1)' }}>
+                    <span
+                      className={isDone ? 'truncate line-through' : 'truncate'}
+                      style={{ color: isDone ? 'var(--t-ink-3)' : 'var(--t-ink-1)' }}
+                    >
                       {item.title}
                     </span>
                   </div>

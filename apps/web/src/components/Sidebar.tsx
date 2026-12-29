@@ -108,16 +108,27 @@ export function Sidebar({
       <div className="space-y-5">
         <div className="flex items-center justify-between px-2">
           <div className="flex items-center gap-2">
-            <span className="text-[14px] font-medium tracking-[-0.015em]">Triage</span>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M2.5 4H13.5M2.5 8H10M2.5 12H7"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+              <circle cx="12.5" cy="11.5" r="1.75" fill="var(--t-accent)" />
+            </svg>
+            <span className="text-[14px] font-semibold tracking-[-0.02em]">Triage</span>
             <span
               className="w-1.5 h-1.5 rounded-full"
               style={{ backgroundColor: syncDotColor }}
               title={
-                mode === 'live'
-                  ? unsyncedCount > 0
-                    ? `${unsyncedCount} unsynced`
-                    : 'Synced'
-                  : 'Local mode'
+                !isOnline
+                  ? 'Offline'
+                  : mode === 'live'
+                    ? unsyncedCount > 0
+                      ? `${unsyncedCount} pending changes`
+                      : 'Up to date'
+                    : 'Local preview'
               }
             />
           </div>
@@ -125,7 +136,7 @@ export function Sidebar({
             <button
               type="button"
               onClick={onCloseMobileDrawer}
-              className="p-1 rounded md:hidden cursor-pointer"
+              className="p-1 rounded lg:hidden cursor-pointer"
               style={{ color: 'var(--t-ink-3)' }}
               aria-label="Close navigation"
             >
@@ -193,10 +204,7 @@ export function Sidebar({
         </nav>
 
         <div className="space-y-1">
-          <div
-            className="px-2.5 text-[11px] font-medium uppercase tracking-[0.04em]"
-            style={{ color: 'var(--t-ink-3)' }}
-          >
+          <div className="px-2.5 text-xs font-medium" style={{ color: 'var(--t-ink-3)' }}>
             Buckets
           </div>
           <div className="space-y-0.5">
@@ -242,7 +250,7 @@ export function Sidebar({
           aria-label="Toggle color theme"
         >
           {theme === 'obsidian' ? <Sun size={14} strokeWidth={1.5} /> : <Moon size={14} strokeWidth={1.5} />}
-          <span>{theme === 'obsidian' ? 'Paper' : 'Dark'}</span>
+          <span>{theme === 'obsidian' ? 'Paper' : 'Obsidian'}</span>
         </button>
 
         <button

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Plus, X } from 'lucide-react';
-import { BUCKETS, ITEM_KINDS } from '@triage/shared';
+import { BUCKETS, ITEM_KINDS, toLocalDateIso } from '@triage/shared';
 import type { Bucket, ItemKind } from '@triage/shared';
 
 interface CaptureSheetProps {
@@ -23,7 +23,7 @@ export function CaptureSheet({ open, onClose, onCreateItem }: CaptureSheetProps)
   const [bodyMd, setBodyMd] = useState('');
   const [bucket, setBucket] = useState<Bucket>('academic');
   const [kind, setKind] = useState<Exclude<ItemKind, 'conflict_review'>>('task');
-  const [dueDate, setDueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dueDate, setDueDate] = useState(() => toLocalDateIso());
   const [isMilestone, setIsMilestone] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -54,7 +54,7 @@ export function CaptureSheet({ open, onClose, onCreateItem }: CaptureSheetProps)
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.12 }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[1500] flex items-center justify-center p-4"
           style={{ backgroundColor: 'var(--t-overlay)' }}
           onClick={onClose}
         >
@@ -76,13 +76,13 @@ export function CaptureSheet({ open, onClose, onCreateItem }: CaptureSheetProps)
               className="px-5 py-3 flex items-center justify-between"
               style={{ borderBottom: '1px solid var(--t-line)' }}
             >
-              <span className="text-[13px] font-medium">Capture item</span>
+              <span className="text-[13px] font-medium">New item</span>
               <button
                 type="button"
                 onClick={onClose}
                 className="p-1 rounded row-hover cursor-pointer"
                 style={{ color: 'var(--t-ink-3)' }}
-                aria-label="Close capture sheet"
+                aria-label="Close capture dialog"
               >
                 <X size={15} strokeWidth={1.5} />
               </button>
@@ -93,26 +93,20 @@ export function CaptureSheet({ open, onClose, onCreateItem }: CaptureSheetProps)
                 type="text"
                 required
                 autoFocus
-                placeholder="Title (e.g. Discrete Math Unit 3 assignment PDF)"
+                placeholder="What needs your attention?"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                className="w-full h-10 px-3 rounded-[7px] text-[14px] focus:outline-none"
-                style={{
-                  backgroundColor: 'var(--t-surface)',
-                  color: 'var(--t-ink-1)',
-                }}
+                className="w-full h-10 px-3 rounded-[7px] text-[14px]"
+                style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
               />
 
               <textarea
                 rows={3}
-                placeholder="Notes, notice text, or links..."
+                placeholder="Add details, links, or notes..."
                 value={bodyMd}
                 onChange={(e) => setBodyMd(e.target.value)}
-                className="w-full p-3 rounded-[7px] text-[13px] leading-relaxed focus:outline-none"
-                style={{
-                  backgroundColor: 'var(--t-surface)',
-                  color: 'var(--t-ink-1)',
-                }}
+                className="w-full p-3 rounded-[7px] text-[13px] leading-relaxed"
+                style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
               />
 
               <div className="grid grid-cols-3 gap-2.5 text-xs">
@@ -123,7 +117,7 @@ export function CaptureSheet({ open, onClose, onCreateItem }: CaptureSheetProps)
                   <select
                     value={bucket}
                     onChange={(e) => setBucket(e.target.value as Bucket)}
-                    className="w-full h-8 px-2 rounded-[6px]"
+                    className="w-full h-8 px-2 rounded-[6px] capitalize"
                     style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
                   >
                     {BUCKETS.map((b) => (
@@ -136,14 +130,14 @@ export function CaptureSheet({ open, onClose, onCreateItem }: CaptureSheetProps)
 
                 <div className="space-y-1">
                   <label className="block" style={{ color: 'var(--t-ink-3)' }}>
-                    Kind
+                    Type
                   </label>
                   <select
                     value={kind}
                     onChange={(e) =>
                       setKind(e.target.value as Exclude<ItemKind, 'conflict_review'>)
                     }
-                    className="w-full h-8 px-2 rounded-[6px]"
+                    className="w-full h-8 px-2 rounded-[6px] capitalize"
                     style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
                   >
                     {selectableKinds.map((k) => (
@@ -182,8 +176,8 @@ export function CaptureSheet({ open, onClose, onCreateItem }: CaptureSheetProps)
               className="px-5 py-3 flex items-center justify-between"
               style={{ borderTop: '1px solid var(--t-line)' }}
             >
-              <span className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                durability: strict
+              <span className="text-[11px]" style={{ color: 'var(--t-ink-3)' }}>
+                Saved offline automatically
               </span>
               <button
                 type="submit"

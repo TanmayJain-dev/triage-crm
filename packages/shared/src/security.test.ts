@@ -2,9 +2,12 @@ import { describe, expect, it } from 'bun:test';
 import {
   ProposalPlanSchema,
   fenceUntrustedText,
+  isLocalDateIso,
   normalizeForHash,
+  safeExternalUrl,
   sanitizeFilenameSegment,
   sanitizeMarkdownForExport,
+  toLocalDateIso,
   yamlQuote,
 } from './index.ts';
 
@@ -60,5 +63,26 @@ describe('shared security & schema guardrails', () => {
       ],
     });
     expect(res.success).toBe(false);
+  });
+
+  it('allows only http(s) URLs in safeExternalUrl and blocks javascript:/data:', () => {
+    expect(safeExternalUrl('https://github.com/TanmayJain-dev/triage-crm')).toBe(
+      'https://github.com/TanmayJain-dev/triage-crm'
+    );
+    expect(safeExternalUrl('http://localhost:5173/test')).toBe('http://localhost:5173/test');
+    expect(safeExternalUrl('javascript:alert(1)')).toBeNull();
+    expect(safeExternalUrl('JAVASCRIPT:void(0)')).toBeNull();
+    expect(safeExternalUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(safeExternalUrl('ftp://example.com/file')).toBeNull();
+    expect(safeExternalUrl('   ')).toBeNull();
+    expect(safeExternalUrl(null)).toBeNull();
+  });
+
+  it('formats and validates local calendar YYYY-MM-DD dates without UTC drift', () => {
+    const earlyMorning = new Date(2026, 11, 29, 0, 15, 0); // Dec 29 00:15 local
+    expect(toLocalDateIso(earlyMorning)).toBe('2026-12-29');
+    expect(isLocalDateIso('2026-12-29')).toBe(true);
+    expect(isLocalDateIso('2026-02-30')).toBe(false);
+    expect(isLocalDateIso('29-12-2026')).toBe(false);
   });
 });

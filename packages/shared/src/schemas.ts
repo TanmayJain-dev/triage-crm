@@ -6,6 +6,7 @@ import {
   ITEM_KINDS,
   ITEM_STATUSES,
 } from './constants.ts';
+import { safeExternalUrl } from './security.ts';
 
 export const BucketSchema = z.enum(BUCKETS);
 export const ItemKindSchema = z.enum(ITEM_KINDS);
@@ -15,6 +16,13 @@ export const DriveFolderSchema = z.enum(DRIVE_FOLDERS);
 
 export const IsoDateTimeSchema = z.string().datetime({ offset: true });
 export const UuidSchema = z.string().uuid();
+
+export const SafeHttpUrlSchema = z
+  .string()
+  .max(2000)
+  .refine((val) => safeExternalUrl(val) !== null, {
+    message: 'URL must use http:// or https://',
+  });
 
 export const BaseSyncMetaSchema = z.object({
   id: UuidSchema,
@@ -63,8 +71,8 @@ export const ProjectSchema = BaseSyncMetaSchema.extend({
   slug: z.string().min(1).max(64),
   name: z.string().min(1).max(120),
   domain: z.enum(['college', 'engineering', 'career', 'freelance', 'personal']),
-  repoUrl: z.string().url().nullable().default(null),
-  liveUrl: z.string().url().nullable().default(null),
+  repoUrl: SafeHttpUrlSchema.nullable().default(null),
+  liveUrl: SafeHttpUrlSchema.nullable().default(null),
   tjstatsSlug: z.string().max(64).nullable().default(null),
   localPath: z.string().max(260).nullable().default(null),
   status: z.enum(['active', 'paused', 'shipped', 'archived']).default('active'),
@@ -85,7 +93,7 @@ export const CaptureSchema = BaseSyncMetaSchema.extend({
   channel: CaptureChannelSchema,
   rawText: z.string().max(50_000).nullable().default(null),
   userPrompt: z.string().max(1000).nullable().default(null),
-  sourceUrl: z.string().max(2000).nullable().default(null),
+  sourceUrl: SafeHttpUrlSchema.nullable().default(null),
   attachmentIds: z.array(UuidSchema).max(10).default([]),
   triageState: z
     .enum(['inbox', 'reviewed', 'ai_proposed', 'approved', 'dismissed'])

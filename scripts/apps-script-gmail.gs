@@ -2,10 +2,10 @@
  * Triage Gmail Poller — Google Apps Script (5-minute time-driven trigger)
  *
  * Setup:
- * 1. Create a Gmail label named `Triage` and a processed label `Triage/Imported`.
+ * 1. Create a Gmail label named `Triage` and a processed sub-label `Triage/Imported`.
  * 2. Open https://script.google.com -> New project -> paste this file.
  * 3. In Project Settings -> Script Properties, add:
- *    - TRIAGE_WEBHOOK_URL: https://<your-worker>.workers.dev/api/webhooks/gmail
+ *    - TRIAGE_WEBHOOK_URL: https://triage-crm.tanmayjain.workers.dev/api/webhooks/gmail
  *    - TRIAGE_GMAIL_SECRET: <256-bit random hex matching GMAIL_WEBHOOK_SECRET>
  * 4. Add a Time-driven trigger on `pollTriageLabel` every 5 minutes.
  *
@@ -31,7 +31,8 @@ function pollTriageLabel() {
     GmailApp.getUserLabelByName('Triage/Imported') ||
     GmailApp.createLabel('Triage/Imported');
 
-  var threads = GmailApp.search('label:Triage -label:Triage-Imported', 0, 15);
+  // Quoted sub-label path prevents re-polling imported threads every 5 minutes!
+  var threads = GmailApp.search('label:Triage -label:"Triage/Imported"', 0, 15);
   for (var i = 0; i < threads.length; i++) {
     var thread = threads[i];
     var messages = thread.getMessages();

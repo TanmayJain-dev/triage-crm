@@ -1,15 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
+  AlertTriangle,
   Download,
   FolderPlus,
   HardDrive,
   LogOut,
   Moon,
   RefreshCw,
+  RotateCcw,
+  ShieldOff,
   Sun,
   Trash2,
   X,
 } from 'lucide-react';
+import type { OutboxRecord, RejectedOpRecord } from '../db/dexie.ts';
 import { clearDriveAccessToken, hasValidDriveToken, setDriveAccessToken } from '../lib/drive.ts';
 
 interface SettingsDrawerProps {
@@ -18,11 +23,17 @@ interface SettingsDrawerProps {
   mode: 'checking' | 'live' | 'demo' | 'offline';
   lastSeq: number;
   unsyncedCount: number;
+  rejectedOps: RejectedOpRecord[];
+  stalledOps: OutboxRecord[];
   storagePersisted: boolean;
   onClose: () => void;
   onToggleTheme: () => void;
   onSyncNow: () => void;
   onSignOut: () => Promise<void>;
+  onSignOutAllDevices: () => Promise<void>;
+  onRetryStalledOps: () => Promise<void>;
+  onRetryRejectedOp: (opId: string) => Promise<void>;
+  onDismissRejectedOp: (opId: string) => Promise<void>;
   onImportStarterRepos: () => Promise<void>;
   onClearSampleData: () => Promise<void>;
   onExportObsidianJson: () => void;
@@ -34,226 +45,346 @@ export function SettingsDrawer({
   mode,
   lastSeq,
   unsyncedCount,
+  rejectedOps,
+  stalledOps,
   storagePersisted,
   onClose,
   onToggleTheme,
   onSyncNow,
   onSignOut,
+  onSignOutAllDevices,
+  onRetryStalledOps,
+  onRetryRejectedOp,
+  onDismissRejectedOp,
   onImportStarterRepos,
   onClearSampleData,
   onExportObsidianJson,
 }: SettingsDrawerProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [driveTokenInput, setDriveTokenInput] = useState('');
   const [driveConnected, setDriveConnected] = useState(hasValidDriveToken());
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (open) {
+      setDriveConnected(hasValidDriveToken());
+      setStatusMsg(null);
+    }
+  }, [open]);
+
+  const exportRejectedJson = () => {
+    const blob = new Blob([JSON.stringify({ rejectedOps, stalledOps }, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'triage-sync-recovery.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end"
-      style={{ backgroundColor: 'var(--t-overlay)' }}
-      onClick={onClose}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[380px] h-full p-6 flex flex-col justify-between overflow-y-auto subtle-scroll"
-        style={{
-          backgroundColor: 'var(--t-elevated)',
-          borderLeft: '1px solid var(--t-line-strong)',
-          boxShadow: 'var(--t-shadow-drawer)',
-        }}
-      >
-        <div className="space-y-6">
-          <div className="flex items-center justify-between">
-            <h2 className="text-[15px] font-medium">Settings</h2>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1 rounded row-hover cursor-pointer"
-              style={{ color: 'var(--t-ink-3)' }}
-              aria-label="Close settings"
-            >
-              <X size={16} strokeWidth={1.5} />
-            </button>
-          </div>
-
-          <section className="space-y-2 text-xs">
-            <div className="text-[11px] font-medium uppercase tracking-[0.04em]" style={{ color: 'var(--t-ink-3)' }}>
-              Appearance
-            </div>
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              className="w-full h-9 px-3 rounded-[7px] flex items-center justify-between row-hover cursor-pointer"
-              style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-            >
-              <span className="flex items-center gap-2">
-                {theme === 'obsidian' ? <Moon size={14} strokeWidth={1.5} /> : <Sun size={14} strokeWidth={1.5} />}
-                <span>Theme</span>
-              </span>
-              <span className="font-mono-num" style={{ color: 'var(--t-ink-2)' }}>
-                {theme === 'obsidian' ? 'Dark (#0D0E10)' : 'Paper (#FAF9F7)'}
-              </span>
-            </button>
-          </section>
-
-          <section className="space-y-2 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium uppercase tracking-[0.04em]" style={{ color: 'var(--t-ink-3)' }}>
-                Sync &amp; durability
-              </span>
-              <button
-                type="button"
-                onClick={onSyncNow}
-                className="flex items-center gap-1 text-[11px] font-mono-num row-hover px-1.5 py-0.5 rounded cursor-pointer"
-                style={{ color: 'var(--t-ink-2)' }}
-              >
-                <RefreshCw size={11} strokeWidth={1.5} />
-                <span>Sync now</span>
-              </button>
-            </div>
-            <div
-              className="rounded-[7px] p-3 space-y-2 font-mono-num"
-              style={{ backgroundColor: 'var(--t-surface)' }}
-            >
-              <div className="flex justify-between">
-                <span style={{ color: 'var(--t-ink-3)' }}>Backend</span>
-                <span>{mode === 'live' ? 'Cloudflare + Neon' : mode}</span>
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={prefersReducedMotion ? false : { opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.14 }}
+          className="fixed inset-0 z-[1500] flex justify-end"
+          style={{ backgroundColor: 'var(--t-overlay)' }}
+          onClick={onClose}
+        >
+          <motion.div
+            initial={prefersReducedMotion ? false : { x: 28 }}
+            animate={{ x: 0 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { x: 28 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[380px] h-full p-6 flex flex-col justify-between overflow-y-auto subtle-scroll"
+            style={{
+              backgroundColor: 'var(--t-elevated)',
+              borderLeft: '1px solid var(--t-line-strong)',
+              boxShadow: 'var(--t-shadow-drawer)',
+            }}
+          >
+            <div className="space-y-6">
+              <div className="flex items-center justify-between">
+                <h2 className="text-[15px] font-semibold tracking-[-0.015em] m-0">Settings</h2>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="p-1 rounded row-hover cursor-pointer"
+                  style={{ color: 'var(--t-ink-3)' }}
+                  aria-label="Close settings"
+                >
+                  <X size={16} strokeWidth={1.5} />
+                </button>
               </div>
-              <div className="flex justify-between">
-                <span style={{ color: 'var(--t-ink-3)' }}>Sync cursor</span>
-                <span>seq {lastSeq}</span>
-              </div>
-              <div className="flex justify-between">
-                <span style={{ color: 'var(--t-ink-3)' }}>Strict outbox</span>
-                <span>{unsyncedCount} unsynced</span>
-              </div>
-              <div className="flex justify-between">
-                <span style={{ color: 'var(--t-ink-3)' }}>Storage persist</span>
-                <span style={{ color: storagePersisted ? 'var(--t-ok)' : 'var(--t-warn)' }}>
-                  {storagePersisted ? 'Granted' : 'Best-effort'}
-                </span>
-              </div>
+
+              <section className="space-y-2 text-xs">
+                <div className="font-medium" style={{ color: 'var(--t-ink-3)' }}>
+                  Appearance
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  className="w-full h-9 px-3 rounded-[7px] flex items-center justify-between row-hover cursor-pointer"
+                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+                >
+                  <span className="flex items-center gap-2">
+                    {theme === 'obsidian' ? <Moon size={14} strokeWidth={1.5} /> : <Sun size={14} strokeWidth={1.5} />}
+                    <span>Theme</span>
+                  </span>
+                  <span style={{ color: 'var(--t-ink-2)' }}>
+                    {theme === 'obsidian' ? 'Warm Obsidian' : 'Warm Paper'}
+                  </span>
+                </button>
+              </section>
+
+              <section className="space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium" style={{ color: 'var(--t-ink-3)' }}>
+                    Sync status
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onSyncNow}
+                    className="flex items-center gap-1 text-xs row-hover px-1.5 py-0.5 rounded cursor-pointer"
+                    style={{ color: 'var(--t-ink-2)' }}
+                  >
+                    <RefreshCw size={11} strokeWidth={1.5} />
+                    <span>Sync now</span>
+                  </button>
+                </div>
+                <div
+                  className="rounded-[7px] p-3 space-y-2 font-mono-num"
+                  style={{ backgroundColor: 'var(--t-surface)' }}
+                >
+                  <div className="flex justify-between">
+                    <span style={{ color: 'var(--t-ink-3)' }}>Connection</span>
+                    <span>{mode === 'live' ? 'Connected' : mode === 'demo' ? 'Local preview' : 'Offline'}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span style={{ color: 'var(--t-ink-3)' }}>Cursor</span>
+                    <span>seq {lastSeq}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span style={{ color: 'var(--t-ink-3)' }}>Pending changes</span>
+                    <span>{unsyncedCount}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span style={{ color: 'var(--t-ink-3)' }}>Offline storage</span>
+                    <span style={{ color: storagePersisted ? 'var(--t-ok)' : 'var(--t-ink-2)' }}>
+                      {storagePersisted ? 'Protected' : 'Standard'}
+                    </span>
+                  </div>
+                </div>
+              </section>
+
+              {/* Sync Recovery UI for rejectedOps and stalledOps */}
+              {(rejectedOps.length > 0 || stalledOps.length > 0) && (
+                <section className="space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium flex items-center gap-1.5" style={{ color: 'var(--t-warn)' }}>
+                      <AlertTriangle size={13} strokeWidth={1.5} />
+                      <span>Needs attention ({rejectedOps.length + stalledOps.length})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={exportRejectedJson}
+                      className="text-[11px] underline underline-offset-2 cursor-pointer"
+                      style={{ color: 'var(--t-ink-2)' }}
+                    >
+                      Export JSON
+                    </button>
+                  </div>
+
+                  {stalledOps.length > 0 && (
+                    <div
+                      className="rounded-[7px] p-3 flex items-center justify-between gap-2"
+                      style={{ backgroundColor: 'var(--t-surface)' }}
+                    >
+                      <span>{stalledOps.length} paused after retries</span>
+                      <button
+                        type="button"
+                        onClick={() => void onRetryStalledOps()}
+                        className="h-7 px-2.5 rounded-[6px] flex items-center gap-1 font-medium cursor-pointer"
+                        style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                      >
+                        <RotateCcw size={11} strokeWidth={1.5} />
+                        <span>Retry all</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {rejectedOps.map((op) => (
+                    <div
+                      key={op.opId}
+                      className="rounded-[7px] p-3 space-y-2"
+                      style={{ backgroundColor: 'var(--t-surface)' }}
+                    >
+                      <div className="font-mono-num text-[11px] break-all" style={{ color: 'var(--t-danger)' }}>
+                        {op.entityType}: {op.serverError}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void onRetryRejectedOp(op.opId)}
+                          className="h-6 px-2 rounded text-[11px] row-hover cursor-pointer"
+                          style={{ backgroundColor: 'var(--t-elevated)', color: 'var(--t-ink-1)' }}
+                        >
+                          Retry
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onDismissRejectedOp(op.opId)}
+                          className="h-6 px-2 rounded text-[11px] row-hover cursor-pointer"
+                          style={{ color: 'var(--t-ink-3)' }}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </section>
+              )}
+
+              <section className="space-y-2 text-xs">
+                <div className="font-medium flex items-center gap-1.5" style={{ color: 'var(--t-ink-3)' }}>
+                  <HardDrive size={12} strokeWidth={1.5} />
+                  <span>Google Drive token</span>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    placeholder="Paste access token (kept in memory only)"
+                    value={driveTokenInput}
+                    onChange={(e) => setDriveTokenInput(e.target.value)}
+                    className="flex-1 h-8 px-2.5 rounded-[6px] font-mono-num text-xs"
+                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (driveTokenInput.trim()) {
+                        setDriveAccessToken(driveTokenInput);
+                        setDriveTokenInput('');
+                        setDriveConnected(true);
+                      } else {
+                        clearDriveAccessToken();
+                        setDriveConnected(false);
+                      }
+                    }}
+                    className="h-8 px-3 rounded-[6px] font-medium cursor-pointer"
+                    style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                  >
+                    {driveConnected ? 'Clear' : 'Set'}
+                  </button>
+                </div>
+              </section>
+
+              <section className="space-y-2 text-xs">
+                <div className="font-medium" style={{ color: 'var(--t-ink-3)' }}>
+                  Data &amp; export
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onExportObsidianJson}
+                  className="w-full h-8 px-3 rounded-[7px] flex items-center gap-2 row-hover cursor-pointer"
+                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+                >
+                  <Download size={13} strokeWidth={1.5} />
+                  <span>Export notes for Obsidian</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onImportStarterRepos();
+                    setStatusMsg('Starter repositories imported.');
+                  }}
+                  className="w-full h-8 px-3 rounded-[7px] flex items-center gap-2 row-hover cursor-pointer"
+                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+                >
+                  <FolderPlus size={13} strokeWidth={1.5} />
+                  <span>Load starter repos</span>
+                </button>
+
+                {mode === 'demo' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onClearSampleData();
+                      setStatusMsg('Sample data cleared.');
+                    }}
+                    className="w-full h-8 px-3 rounded-[7px] flex items-center gap-2 row-hover cursor-pointer"
+                    style={{ color: 'var(--t-danger)' }}
+                  >
+                    <Trash2 size={13} strokeWidth={1.5} />
+                    <span>Clear sample data</span>
+                  </button>
+                )}
+
+                {statusMsg && (
+                  <div className="text-xs" style={{ color: 'var(--t-ok)' }}>
+                    {statusMsg}
+                  </div>
+                )}
+              </section>
+
+              {mode === 'live' && (
+                <section className="pt-3 space-y-2" style={{ borderTop: '1px solid var(--t-line)' }}>
+                  <button
+                    type="button"
+                    disabled={signingOut}
+                    onClick={async () => {
+                      setSigningOut(true);
+                      try {
+                        await onSignOut();
+                        onClose();
+                      } finally {
+                        setSigningOut(false);
+                      }
+                    }}
+                    className="w-full h-9 px-3 rounded-[7px] flex items-center justify-center gap-2 text-xs font-medium row-hover cursor-pointer"
+                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+                  >
+                    <LogOut size={14} strokeWidth={1.5} />
+                    <span>{signingOut ? 'Signing out...' : 'Sign out of this device'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={signingOut}
+                    onClick={async () => {
+                      setSigningOut(true);
+                      try {
+                        await onSignOutAllDevices();
+                        onClose();
+                      } finally {
+                        setSigningOut(false);
+                      }
+                    }}
+                    className="w-full h-9 px-3 rounded-[7px] flex items-center justify-center gap-2 text-xs font-medium row-hover cursor-pointer"
+                    style={{ color: 'var(--t-danger)' }}
+                  >
+                    <ShieldOff size={14} strokeWidth={1.5} />
+                    <span>Sign out all devices</span>
+                  </button>
+                </section>
+              )}
             </div>
-          </section>
 
-          <section className="space-y-2 text-xs">
-            <div className="text-[11px] font-medium uppercase tracking-[0.04em] flex items-center gap-1.5" style={{ color: 'var(--t-ink-3)' }}>
-              <HardDrive size={12} strokeWidth={1.5} />
-              <span>Google Drive (in-memory Bearer)</span>
+            <div className="pt-4 text-[11px]" style={{ color: 'var(--t-ink-3)' }}>
+              Triage · Offline-first personal workspace
             </div>
-            <div className="flex gap-2">
-              <input
-                type="password"
-                placeholder="Paste short-lived OAuth Bearer token"
-                value={driveTokenInput}
-                onChange={(e) => setDriveTokenInput(e.target.value)}
-                className="flex-1 h-8 px-2.5 rounded-[6px] font-mono-num text-xs focus:outline-none"
-                style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  if (driveTokenInput.trim()) {
-                    setDriveAccessToken(driveTokenInput);
-                    setDriveTokenInput('');
-                    setDriveConnected(true);
-                  } else {
-                    clearDriveAccessToken();
-                    setDriveConnected(false);
-                  }
-                }}
-                className="h-8 px-3 rounded-[6px] font-medium cursor-pointer"
-                style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
-              >
-                {driveConnected ? 'Clear' : 'Set'}
-              </button>
-            </div>
-          </section>
-
-          <section className="space-y-2 text-xs">
-            <div className="text-[11px] font-medium uppercase tracking-[0.04em]" style={{ color: 'var(--t-ink-3)' }}>
-              Data &amp; export
-            </div>
-
-            <button
-              type="button"
-              onClick={onExportObsidianJson}
-              className="w-full h-8 px-3 rounded-[7px] flex items-center gap-2 row-hover cursor-pointer"
-              style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-            >
-              <Download size={13} strokeWidth={1.5} />
-              <span>Export Obsidian JSON</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={async () => {
-                await onImportStarterRepos();
-                setStatusMsg('Imported Tanmay starter repositories.');
-              }}
-              className="w-full h-8 px-3 rounded-[7px] flex items-center gap-2 row-hover cursor-pointer"
-              style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-            >
-              <FolderPlus size={13} strokeWidth={1.5} />
-              <span>Load starter repos</span>
-            </button>
-
-            {mode === 'demo' && (
-              <button
-                type="button"
-                onClick={async () => {
-                  await onClearSampleData();
-                  setStatusMsg('Sample demo data cleared.');
-                }}
-                className="w-full h-8 px-3 rounded-[7px] flex items-center gap-2 row-hover cursor-pointer"
-                style={{ color: 'var(--t-danger)' }}
-              >
-                <Trash2 size={13} strokeWidth={1.5} />
-                <span>Clear sample data</span>
-              </button>
-            )}
-
-            {statusMsg && (
-              <div className="text-[11px] font-mono-num" style={{ color: 'var(--t-ok)' }}>
-                {statusMsg}
-              </div>
-            )}
-          </section>
-
-          {mode === 'live' && (
-            <section className="pt-3" style={{ borderTop: '1px solid var(--t-line)' }}>
-              <button
-                type="button"
-                disabled={signingOut}
-                onClick={async () => {
-                  setSigningOut(true);
-                  try {
-                    await onSignOut();
-                    onClose();
-                  } finally {
-                    setSigningOut(false);
-                  }
-                }}
-                className="w-full h-9 px-3 rounded-[7px] flex items-center justify-center gap-2 text-xs font-medium row-hover cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--t-surface)',
-                  color: 'var(--t-danger)',
-                }}
-              >
-                <LogOut size={14} strokeWidth={1.5} />
-                <span>{signingOut ? 'Signing out...' : 'Sign out (preserves local outbox)'}</span>
-              </button>
-            </section>
-          )}
-        </div>
-
-        <div className="pt-4 text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-          Triage · Sprint 2 · Zero per-row blur
-        </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

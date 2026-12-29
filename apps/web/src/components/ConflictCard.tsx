@@ -1,4 +1,5 @@
 import { AlertTriangle, Check, Copy, RotateCcw } from 'lucide-react';
+import { isCanvasNote, parseCanvasSnapshot } from '@triage/shared';
 import type { Item } from '@triage/shared';
 
 interface ConflictCardProps {
@@ -6,22 +7,32 @@ interface ConflictCardProps {
   onResolve: (resolution: 'keep_server' | 'apply_mine' | 'keep_both') => void;
 }
 
+function summarizeSnapshotSide(record: Record<string, unknown> | null | undefined, fallback: string): string {
+  if (!record) return fallback;
+  const body = typeof record['bodyMd'] === 'string' ? record['bodyMd'] : '';
+  const folder = typeof record['folder'] === 'string' ? record['folder'] : undefined;
+  if (isCanvasNote({ folder, bodyMd: body })) {
+    const parsed = parseCanvasSnapshot(body);
+    if (parsed.ok) {
+      const doc = parsed.snapshot['document'] as { store?: Record<string, unknown> } | undefined;
+      const count = doc?.store ? Object.keys(doc.store).length : 0;
+      const kb = Math.max(1, Math.round(body.length / 1024));
+      return `Canvas drawing (${count} elements · ${kb} KB)`;
+    }
+    return `Canvas drawing (${Math.max(1, Math.round(body.length / 1024))} KB)`;
+  }
+  const text = body || (typeof record['title'] === 'string' ? record['title'] : '');
+  return text ? text.slice(0, 600) : fallback;
+}
+
 export function ConflictCard({ item, onResolve }: ConflictCardProps) {
   const details = item.conflictDetails;
-  const serverText = String(
-    details?.serverSnapshot?.['bodyMd'] ??
-      details?.serverSnapshot?.['title'] ??
-      'Deleted on server'
-  );
-  const localText = String(
-    details?.localPatch?.['bodyMd'] ??
-      details?.localPatch?.['title'] ??
-      JSON.stringify(details?.localPatch ?? {})
-  );
+  const serverText = summarizeSnapshotSide(details?.serverSnapshot, 'Removed on another device');
+  const localText = summarizeSnapshotSide(details?.localPatch, 'Local change');
 
   return (
     <div
-      className="rounded-[8px] p-4 space-y-3"
+      className="rounded-[8px] p-4 space-y-3 specular-top"
       style={{
         backgroundColor: 'var(--t-elevated)',
         border: '1px solid var(--t-line-strong)',
@@ -36,9 +47,10 @@ export function ConflictCard({ item, onResolve }: ConflictCardProps) {
         />
         <div className="min-w-0">
           <div className="text-[13px] font-medium">{item.title}</div>
-          <div className="text-[11px] font-mono-num mt-0.5" style={{ color: 'var(--t-ink-3)' }}>
-            {details?.reason === 'edit_vs_delete' ? 'Edit vs delete' : 'Version mismatch'} ·
-            server v{details?.serverVersion ?? 1} vs base v{details?.baseVersion ?? 0}
+          <div className="text-xs mt-0.5" style={{ color: 'var(--t-ink-3)' }}>
+            {details?.reason === 'edit_vs_delete'
+              ? 'Edited offline after being removed on another device'
+              : 'Updated on two devices while offline — both versions are preserved'}
           </div>
         </div>
       </div>
@@ -48,10 +60,10 @@ export function ConflictCard({ item, onResolve }: ConflictCardProps) {
           className="rounded-[6px] p-3 space-y-1"
           style={{ backgroundColor: 'var(--t-surface)' }}
         >
-          <div className="font-mono-num text-[11px]" style={{ color: 'var(--t-ink-3)' }}>
-            Server snapshot (preserved)
+          <div className="text-[11px] font-medium" style={{ color: 'var(--t-ink-3)' }}>
+            Other device
           </div>
-          <p className="leading-relaxed m-0 whitespace-pre-wrap" style={{ color: 'var(--t-ink-2)' }}>
+          <p className="leading-relaxed m-0 whitespace-pre-wrap break-words" style={{ color: 'var(--t-ink-2)' }}>
             {serverText}
           </p>
         </div>
@@ -60,10 +72,10 @@ export function ConflictCard({ item, onResolve }: ConflictCardProps) {
           className="rounded-[6px] p-3 space-y-1"
           style={{ backgroundColor: 'var(--t-surface)', borderLeft: '2px solid var(--t-ink-2)' }}
         >
-          <div className="font-mono-num text-[11px]" style={{ color: 'var(--t-ink-1)' }}>
-            Local offline patch
+          <div className="text-[11px] font-medium" style={{ color: 'var(--t-ink-1)' }}>
+            This device
           </div>
-          <p className="leading-relaxed m-0 whitespace-pre-wrap" style={{ color: 'var(--t-ink-1)' }}>
+          <p className="leading-relaxed m-0 whitespace-pre-wrap break-words" style={{ color: 'var(--t-ink-1)' }}>
             {localText}
           </p>
         </div>
@@ -77,7 +89,7 @@ export function ConflictCard({ item, onResolve }: ConflictCardProps) {
           style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
         >
           <Check size={13} strokeWidth={1.75} />
-          <span>Apply mine</span>
+          <span>Keep mine</span>
         </button>
 
         <button
@@ -87,7 +99,7 @@ export function ConflictCard({ item, onResolve }: ConflictCardProps) {
           style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
         >
           <RotateCcw size={13} strokeWidth={1.5} />
-          <span>Keep server</span>
+          <span>Keep other</span>
         </button>
 
         <button

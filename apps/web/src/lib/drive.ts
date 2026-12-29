@@ -1,14 +1,16 @@
 /**
  * Direct browser Google Drive `drive.file` upload & download helper.
  *
- * Security invariants (PRD §2 & §8):
- * - Access token is held strictly in-memory ONLY (NEVER localStorage, NEVER `URL query token` URL param).
- * - Downloads use `files.get?alt=media` with `Authorization: Bearer` header -> Blob URL for native PDF viewer.
- * - Optional Cache API offline PDF cache is strictly capped at <= 50 MB.
+ * Security invariants:
+ * - Access token is held strictly in-memory ONLY (never localStorage or URL query params).
+ * - Downloads use `files.get?alt=media` with `Authorization: Bearer` header -> Blob URL.
+ * - Cache API offline PDF cache is strictly capped at <= 50 MB using metadata header
+ *   tracking (X-Triage-Size) so eviction never reads every cached PDF Blob into RAM.
  */
 
 const DRIVE_CACHE_NAME = 'triage-drive-pdf-v1';
 const MAX_CACHE_BYTES = 50 * 1024 * 1024; // 50 MB cap
+const SIZE_HEADER = 'X-Triage-Size';
 
 let inMemoryAccessToken: string | null = null;
 let tokenExpiresAtMs = 0;
@@ -29,7 +31,7 @@ export function hasValidDriveToken(): boolean {
 
 function requireToken(): string {
   if (!inMemoryAccessToken || Date.now() >= tokenExpiresAtMs) {
-    throw new Error('DRIVE_TOKEN_EXPIRED: Sign in to Google Drive (drive.file) to access files.');
+    throw new Error('Google Drive session expired. Paste a fresh access token in Settings.');
   }
   return inMemoryAccessToken;
 }
@@ -42,9 +44,6 @@ export interface DriveUploadResult {
   sizeBytes: number;
 }
 
-/**
- * Direct multipart upload to Google Drive (`drive.file` scope).
- */
 export async function uploadFileToDrive(
   file: File,
   parentFolderId?: string
@@ -84,7 +83,7 @@ export async function uploadFileToDrive(
   );
 
   if (!res.ok) {
-    throw new Error(`DRIVE_UPLOAD_FAILED: HTTP ${res.status}`);
+    throw new Error(`Drive upload failed (HTTP ${res.status})`);
   }
 
   const data = (await res.json()) as {
@@ -106,14 +105,15 @@ export async function uploadFileToDrive(
 
 /**
  * Direct browser download via `files.get?alt=media` with Authorization: Bearer header.
- * Returns a local Blob URL suitable for native Chromium / Android PDF viewer.
+ * Cache key uses stable `(driveFileId, modifiedTime)` — never `new Date().toISOString()`.
  */
 export async function fetchDriveFileBlobUrl(
   driveFileId: string,
-  modifiedTime: string
+  modifiedTime?: string | null
 ): Promise<{ blobUrl: string; fromCache: boolean; sizeBytes: number }> {
+  const versionSuffix = modifiedTime ? `/${encodeURIComponent(modifiedTime)}` : '';
   const cacheKey = new Request(
-    `https://triage-cache.local/drive/${encodeURIComponent(driveFileId)}/${encodeURIComponent(modifiedTime)}`
+    `https://triage-cache.local/drive/${encodeURIComponent(driveFileId)}${versionSuffix}`
   );
 
   if (typeof caches !== 'undefined') {
@@ -137,19 +137,31 @@ export async function fetchDriveFileBlobUrl(
   );
 
   if (!res.ok) {
-    throw new Error(`DRIVE_FETCH_FAILED: HTTP ${res.status}`);
+    throw new Error(`Drive download failed (HTTP ${res.status})`);
   }
 
   const blob = await res.blob();
 
   if (typeof caches !== 'undefined' && blob.size <= MAX_CACHE_BYTES) {
-    await putWithCacheCap(cacheKey, new Response(blob, { headers: { 'Content-Type': blob.type } }));
+    await putWithCacheCap(
+      cacheKey,
+      new Response(blob, {
+        headers: {
+          'Content-Type': blob.type || 'application/pdf',
+          [SIZE_HEADER]: String(blob.size),
+        },
+      }),
+      blob.size
+    );
   }
 
   return { blobUrl: URL.createObjectURL(blob), fromCache: false, sizeBytes: blob.size };
 }
 
-async function putWithCacheCap(key: Request, response: Response): Promise<void> {
+/**
+ * Evict oldest cached PDFs using lightweight X-Triage-Size headers (zero full-Blob RAM reads!).
+ */
+async function putWithCacheCap(key: Request, response: Response, newSize: number): Promise<void> {
   const cache = await caches.open(DRIVE_CACHE_NAME);
   const existingKeys = await cache.keys();
   let totalBytes = 0;
@@ -158,12 +170,12 @@ async function putWithCacheCap(key: Request, response: Response): Promise<void> 
   for (const req of existingKeys) {
     const match = await cache.match(req);
     if (!match) continue;
-    const size = (await match.clone().blob()).size;
+    const headerSize = Number(match.headers.get(SIZE_HEADER) ?? match.headers.get('Content-Length') ?? '0');
+    const size = Number.isFinite(headerSize) && headerSize > 0 ? headerSize : 0;
     totalBytes += size;
     entries.push({ req, size });
   }
 
-  const newSize = (await response.clone().blob()).size;
   while (totalBytes + newSize > MAX_CACHE_BYTES && entries.length > 0) {
     const oldest = entries.shift();
     if (!oldest) break;

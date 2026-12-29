@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
-import { Fingerprint, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { Fingerprint, KeyRound, Lock, Moon, Sun } from 'lucide-react';
 
 interface AuthGateProps {
   registrationOpen: boolean;
   passwordLoginEnabled?: boolean;
   unsyncedCount: number;
-  onAuthenticated: () => void;
+  theme: 'obsidian' | 'paper';
+  onToggleTheme: () => void;
+  onAuthenticated: (opts?: { weakPasswordWarning?: boolean }) => void;
   onContinueOffline: () => void;
 }
 
@@ -14,6 +16,8 @@ export function AuthGate({
   registrationOpen,
   passwordLoginEnabled = false,
   unsyncedCount,
+  theme,
+  onToggleTheme,
   onAuthenticated,
   onContinueOffline,
 }: AuthGateProps) {
@@ -48,17 +52,18 @@ export function AuthGate({
         };
         if (res.status === 429) {
           throw new Error(
-            `Too many attempts. Try again in ${data.retryAfterSeconds ?? 900}s.`
+            `Too many attempts. Try again in ${data.retryAfterSeconds ?? 60} seconds.`
           );
         }
         throw new Error(
           data.error === 'PASSWORD_LOGIN_DISABLED'
-            ? 'OWNER_PASSWORD is not configured on the server yet.'
+            ? 'Password sign-in is not enabled on this workspace.'
             : 'Incorrect password.'
         );
       }
+      const data = (await res.json().catch(() => ({}))) as { weakPasswordWarning?: boolean };
       setPassword('');
-      onAuthenticated();
+      onAuthenticated({ weakPasswordWarning: Boolean(data.weakPasswordWarning) });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed');
     } finally {
@@ -74,7 +79,7 @@ export function AuthGate({
         method: 'POST',
         credentials: 'include',
       });
-      if (!optRes.ok) throw new Error('Unable to start passkey sign-in');
+      if (!optRes.ok) throw new Error('Unable to start passkey sign-in.');
       const options = await optRes.json();
       const assertion = await startAuthentication({ optionsJSON: options });
 
@@ -84,10 +89,10 @@ export function AuthGate({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ response: assertion, deviceLabel: navigator.userAgent.slice(0, 60) }),
       });
-      if (!verRes.ok) throw new Error('Passkey verification failed');
+      if (!verRes.ok) throw new Error('Passkey verification failed.');
       onAuthenticated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Passkey authentication failed');
+      setError(err instanceof Error ? err.message : 'Passkey sign-in failed.');
     } finally {
       setBusy(false);
     }
@@ -106,7 +111,7 @@ export function AuthGate({
         },
         body: JSON.stringify({ label: 'Primary passkey' }),
       });
-      if (!optRes.ok) throw new Error('Registration closed or invalid bootstrap secret');
+      if (!optRes.ok) throw new Error('Registration closed or invalid setup key.');
       const options = await optRes.json();
       const attestation = await startRegistration({ optionsJSON: options });
 
@@ -119,7 +124,7 @@ export function AuthGate({
         },
         body: JSON.stringify({ response: attestation, label: 'Primary passkey' }),
       });
-      if (!verRes.ok) throw new Error('Passkey enrollment failed');
+      if (!verRes.ok) throw new Error('Passkey setup failed.');
       const data = (await verRes.json()) as { recoveryCodes?: string[] };
       if (data.recoveryCodes?.length) {
         setIssuedCodes(data.recoveryCodes);
@@ -127,7 +132,7 @@ export function AuthGate({
         onAuthenticated();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Passkey registration failed');
+      setError(err instanceof Error ? err.message : 'Passkey setup failed.');
     } finally {
       setBusy(false);
     }
@@ -144,10 +149,10 @@ export function AuthGate({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: recoveryCode }),
       });
-      if (!res.ok) throw new Error('Invalid or already-used recovery code');
+      if (!res.ok) throw new Error('Invalid or already-used recovery code.');
       onAuthenticated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Recovery failed');
+      setError(err instanceof Error ? err.message : 'Recovery failed.');
     } finally {
       setBusy(false);
     }
@@ -155,36 +160,55 @@ export function AuthGate({
 
   return (
     <div
-      className="min-h-screen flex items-center justify-center p-6"
+      className="min-h-screen flex items-center justify-center p-6 relative"
       style={{ backgroundColor: 'var(--t-bg)' }}
     >
+      <button
+        type="button"
+        onClick={onToggleTheme}
+        className="fixed top-4 right-4 h-8 px-2.5 rounded-[7px] flex items-center gap-1.5 text-xs row-hover cursor-pointer"
+        style={{ color: 'var(--t-ink-2)' }}
+        aria-label="Toggle color theme"
+      >
+        {theme === 'obsidian' ? <Sun size={14} strokeWidth={1.5} /> : <Moon size={14} strokeWidth={1.5} />}
+        <span>{theme === 'obsidian' ? 'Paper' : 'Obsidian'}</span>
+      </button>
+
       <div
-        className="w-full max-w-[400px] rounded-[12px] p-6 space-y-5"
+        className="w-full max-w-[360px] rounded-[12px] p-6 space-y-5 specular-top"
         style={{
           backgroundColor: 'var(--t-elevated)',
           border: '1px solid var(--t-line-strong)',
           boxShadow: 'var(--t-shadow-modal)',
         }}
       >
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-            <ShieldCheck size={14} strokeWidth={1.5} />
-            <span>Single-user Triage</span>
+        <div className="space-y-2">
+          <div className="flex items-center gap-2">
+            <svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M2.5 4H13.5M2.5 8H10M2.5 12H7"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+              <circle cx="12.5" cy="11.5" r="1.75" fill="var(--t-accent)" />
+            </svg>
+            <span className="text-sm font-semibold tracking-[-0.02em]">Triage</span>
           </div>
-          <h1 className="text-[20px] font-medium tracking-[-0.015em]">Sign in</h1>
+          <h1 className="text-[20px] font-semibold tracking-[-0.02em] m-0">Welcome back</h1>
           <p className="text-xs leading-relaxed m-0" style={{ color: 'var(--t-ink-2)' }}>
             {unsyncedCount > 0
-              ? `Your ${unsyncedCount} offline outbox edits are safely preserved in strict IndexedDB and will sync after sign-in.`
+              ? `${unsyncedCount} offline edit${unsyncedCount === 1 ? '' : 's'} saved safely on this device and ready to sync.`
               : passwordLoginEnabled
-                ? 'Enter your owner password. Stays signed in for 30 days on this device.'
-                : 'Sign in with a passkey, recovery code, or set OWNER_PASSWORD in Cloudflare secrets.'}
+                ? 'Enter your password to unlock your workspace for 30 days.'
+                : 'Sign in with your passkey or a recovery code.'}
           </p>
         </div>
 
         {issuedCodes ? (
           <div className="space-y-3">
             <div className="text-xs font-medium">
-              Save these 8 single-use 128-bit recovery codes offline right now (shown once):
+              Save these 8 single-use recovery codes offline now (shown once):
             </div>
             <div
               className="rounded-[8px] p-3 font-mono-num text-[11px] space-y-1 max-h-48 overflow-y-auto subtle-scroll"
@@ -196,36 +220,42 @@ export function AuthGate({
             </div>
             <button
               type="button"
-              onClick={onAuthenticated}
+              onClick={() => onAuthenticated()}
               className="w-full h-9 rounded-[8px] text-xs font-medium cursor-pointer"
               style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
             >
-              I saved my recovery codes — enter Triage
+              Continue to Triage
             </button>
           </div>
         ) : (
           <div className="space-y-3">
             {passwordLoginEnabled && (
-              <form onSubmit={(e) => void handlePasswordLogin(e)} className="space-y-2.5">
-                <input
-                  type="password"
-                  name="password"
-                  autoComplete="current-password"
-                  autoFocus
-                  placeholder="Password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full h-10 px-3 rounded-[8px] text-sm focus:outline-none"
-                  style={{
-                    backgroundColor: 'var(--t-surface)',
-                    border: '1px solid var(--t-line-strong)',
-                    color: 'var(--t-ink-1)',
-                  }}
-                />
+              <form onSubmit={(e) => void handlePasswordLogin(e)} className="space-y-3">
+                <div className="space-y-1.5">
+                  <label htmlFor="triage-password" className="text-xs block" style={{ color: 'var(--t-ink-2)' }}>
+                    Password
+                  </label>
+                  <input
+                    id="triage-password"
+                    type="password"
+                    name="password"
+                    autoComplete="current-password"
+                    autoFocus
+                    placeholder="Enter your password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full h-10 px-3 rounded-[8px] text-sm"
+                    style={{
+                      backgroundColor: 'var(--t-surface)',
+                      border: '1px solid var(--t-line-strong)',
+                      color: 'var(--t-ink-1)',
+                    }}
+                  />
+                </div>
                 <button
                   type="submit"
                   disabled={busy || !password}
-                  className="w-full h-10 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-60"
+                  className="w-full h-10 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-55"
                   style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
                 >
                   <Lock size={14} strokeWidth={1.5} />
@@ -241,7 +271,7 @@ export function AuthGate({
                 className="w-full h-7 text-xs cursor-pointer"
                 style={{ color: 'var(--t-ink-3)' }}
               >
-                {showAdvanced ? 'Hide passkey / recovery options' : 'Use passkey or recovery code instead'}
+                {showAdvanced ? 'Hide other sign-in options' : 'Use passkey or recovery code'}
               </button>
             )}
 
@@ -252,12 +282,16 @@ export function AuthGate({
               >
                 {registrationOpen ? (
                   <div className="space-y-2">
+                    <label htmlFor="triage-bootstrap" className="text-xs block" style={{ color: 'var(--t-ink-2)' }}>
+                      Setup key
+                    </label>
                     <input
+                      id="triage-bootstrap"
                       type="password"
-                      placeholder="Deployment BOOTSTRAP_SECRET"
+                      placeholder="Enter setup key"
                       value={bootstrapSecret}
                       onChange={(e) => setBootstrapSecret(e.target.value)}
-                      className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num focus:outline-none"
+                      className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num"
                       style={{
                         backgroundColor: 'var(--t-surface)',
                         border: '1px solid var(--t-line-strong)',
@@ -268,14 +302,11 @@ export function AuthGate({
                       type="button"
                       disabled={busy || !bootstrapSecret.trim()}
                       onClick={() => void handleFirstEnrollment()}
-                      className="w-full h-9 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-60"
-                      style={{
-                        backgroundColor: 'var(--t-surface)',
-                        color: 'var(--t-ink-1)',
-                      }}
+                      className="w-full h-9 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-55"
+                      style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
                     >
                       <Fingerprint size={15} strokeWidth={1.5} />
-                      <span>{busy ? 'Enrolling...' : 'Enroll passkey'}</span>
+                      <span>{busy ? 'Setting up...' : 'Set up passkey'}</span>
                     </button>
                   </div>
                 ) : (
@@ -284,10 +315,7 @@ export function AuthGate({
                     disabled={busy}
                     onClick={() => void handlePasskeyLogin()}
                     className="w-full h-9 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium row-hover cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--t-surface)',
-                      color: 'var(--t-ink-1)',
-                    }}
+                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
                   >
                     <Fingerprint size={15} strokeWidth={1.5} />
                     <span>{busy ? 'Verifying...' : 'Sign in with passkey'}</span>
@@ -298,13 +326,10 @@ export function AuthGate({
                   type="button"
                   onClick={() => setShowRecovery((s) => !s)}
                   className="w-full h-9 rounded-[8px] flex items-center justify-center gap-1.5 text-xs row-hover cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--t-surface)',
-                    color: 'var(--t-ink-2)',
-                  }}
+                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-2)' }}
                 >
                   <KeyRound size={14} strokeWidth={1.5} />
-                  <span>Use 128-bit recovery code</span>
+                  <span>Use recovery code</span>
                 </button>
 
                 {showRecovery && (
@@ -314,7 +339,7 @@ export function AuthGate({
                       placeholder="XXXX-XXXX-XXXX-XXXX-..."
                       value={recoveryCode}
                       onChange={(e) => setRecoveryCode(e.target.value)}
-                      className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num focus:outline-none"
+                      className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num"
                       style={{
                         backgroundColor: 'var(--t-surface)',
                         border: '1px solid var(--t-line-strong)',
@@ -324,10 +349,10 @@ export function AuthGate({
                     <button
                       type="submit"
                       disabled={busy || !recoveryCode.trim()}
-                      className="w-full h-8 rounded-[8px] text-xs font-medium cursor-pointer disabled:opacity-60"
+                      className="w-full h-8 rounded-[8px] text-xs font-medium cursor-pointer disabled:opacity-55"
                       style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
                     >
-                      Recover session
+                      Recover access
                     </button>
                   </form>
                 )}
@@ -340,7 +365,7 @@ export function AuthGate({
               className="w-full h-8 text-xs underline underline-offset-2 cursor-pointer"
               style={{ color: 'var(--t-ink-3)' }}
             >
-              Continue offline with local Dexie store
+              Continue offline
             </button>
           </div>
         )}

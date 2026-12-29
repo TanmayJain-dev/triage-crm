@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, Circle, Plus } from 'lucide-react';
 import type { Bucket, Item } from '@triage/shared';
 
@@ -28,6 +28,12 @@ function formatDueLabel(iso: string | null): string {
   return d.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' });
 }
 
+function getTimeGreeting(hour: number): string {
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
 export function TodayView({
   items,
   selectedId,
@@ -38,9 +44,11 @@ export function TodayView({
   const [quickTitle, setQuickTitle] = useState('');
   const [showDone, setShowDone] = useState(false);
 
+  const now = new Date();
+  const greeting = getTimeGreeting(now.getHours());
+
   const groups = useMemo(() => {
-    const now = new Date();
-    const todayStart = startOfDayMs(now);
+    const todayStart = startOfDayMs(new Date());
     const tomorrowStart = todayStart + 86_400_000;
     const weekEnd = todayStart + 7 * 86_400_000;
 
@@ -83,6 +91,44 @@ export function TodayView({
     return { overdue, today, thisWeek, later, done };
   }, [items]);
 
+  const orderedOpen = useMemo(
+    () => [...groups.overdue, ...groups.today, ...groups.thisWeek, ...groups.later],
+    [groups]
+  );
+
+  // J / K / X keyboard navigation chords
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || orderedOpen.length === 0) return;
+
+      const idx = orderedOpen.findIndex((i) => i.id === selectedId);
+      if (e.key === 'j') {
+        e.preventDefault();
+        const next = orderedOpen[Math.min(orderedOpen.length - 1, idx + 1)] ?? orderedOpen[0];
+        if (next) onSelect(next.id);
+      } else if (e.key === 'k') {
+        e.preventDefault();
+        const prev = orderedOpen[Math.max(0, idx - 1)] ?? orderedOpen[0];
+        if (prev) onSelect(prev.id);
+      } else if (e.key === 'x' && idx >= 0 && orderedOpen[idx]) {
+        e.preventDefault();
+        onToggleDone(orderedOpen[idx]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [orderedOpen, selectedId, onSelect, onToggleDone]);
+
   const handleQuickSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = quickTitle.trim();
@@ -92,17 +138,31 @@ export function TodayView({
   };
 
   const activeSections: Array<{ key: string; label: string; rows: Item[]; isOverdue?: boolean }> = [
-    { key: 'overdue', label: 'OVERDUE', rows: groups.overdue, isOverdue: true },
-    { key: 'today', label: 'TODAY', rows: groups.today },
-    { key: 'week', label: 'THIS WEEK', rows: groups.thisWeek },
-    { key: 'later', label: 'LATER', rows: groups.later },
+    { key: 'overdue', label: 'Overdue', rows: groups.overdue, isOverdue: true },
+    { key: 'today', label: 'Today', rows: groups.today },
+    { key: 'week', label: 'This week', rows: groups.thisWeek },
+    { key: 'later', label: 'Later', rows: groups.later },
   ];
 
-  const totalOpen =
-    groups.overdue.length + groups.today.length + groups.thisWeek.length + groups.later.length;
+  const summaryParts: string[] = [];
+  if (groups.today.length > 0) summaryParts.push(`${groups.today.length} due today`);
+  if (groups.overdue.length > 0) summaryParts.push(`${groups.overdue.length} overdue`);
+  if (groups.thisWeek.length > 0) summaryParts.push(`${groups.thisWeek.length} this week`);
 
   return (
-    <div className="max-w-[960px] mx-auto px-5 md:px-8 py-6 space-y-6">
+    <div className="max-w-[920px] mx-auto px-5 md:px-8 py-7 space-y-7">
+      {/* Editorial calm greeting + concise summary */}
+      <div className="space-y-1">
+        <h2 className="text-[22px] font-semibold tracking-[-0.02em] m-0">
+          {greeting}, Tanmay
+        </h2>
+        <p className="text-[13px] m-0" style={{ color: 'var(--t-ink-3)' }}>
+          {summaryParts.length > 0
+            ? summaryParts.join(' · ')
+            : 'Clear schedule ahead. Add a task below or press Ctrl K to jump anywhere.'}
+        </p>
+      </div>
+
       {/* Inline borderless quick-add row */}
       <form
         onSubmit={handleQuickSubmit}
@@ -114,8 +174,8 @@ export function TodayView({
           type="text"
           value={quickTitle}
           onChange={(e) => setQuickTitle(e.target.value)}
-          placeholder="Add task, deadline, or notice… (Enter to save)"
-          className="flex-1 bg-transparent text-[14px] focus:outline-none"
+          placeholder="Add a task, deadline, or reminder…"
+          className="flex-1 bg-transparent text-[14px]"
           style={{ color: 'var(--t-ink-1)' }}
           aria-label="Quick add task"
         />
@@ -130,11 +190,11 @@ export function TodayView({
         )}
       </form>
 
-      {totalOpen === 0 && groups.done.length === 0 ? (
-        <div className="py-16 text-center space-y-2">
-          <div className="text-sm font-medium">All clear for today</div>
+      {orderedOpen.length === 0 && groups.done.length === 0 ? (
+        <div className="py-14 text-center space-y-1.5">
+          <div className="text-sm font-medium">Nothing on your plate</div>
           <p className="text-xs m-0" style={{ color: 'var(--t-ink-3)' }}>
-            Type above and press Enter to queue your first item into the offline outbox.
+            Type above and press Enter to add your first item.
           </p>
         </div>
       ) : (
@@ -145,12 +205,12 @@ export function TodayView({
               <section key={sec.key} className="space-y-1">
                 <div className="flex items-center justify-between px-2 pb-1.5">
                   <span
-                    className="text-[11px] font-medium uppercase tracking-[0.06em]"
+                    className="text-xs font-medium tracking-[-0.01em]"
                     style={{ color: sec.isOverdue ? 'var(--t-danger)' : 'var(--t-ink-3)' }}
                   >
                     {sec.label}
                   </span>
-                  <span className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                  <span className="text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
                     {sec.rows.length}
                   </span>
                 </div>
@@ -170,10 +230,13 @@ export function TodayView({
                             onSelect(item.id);
                           }
                         }}
-                        className="w-full px-2 py-2.5 flex items-center justify-between gap-4 text-left row-hover cursor-pointer"
+                        className="w-full px-2.5 py-3 flex items-center justify-between gap-4 text-left row-hover cursor-pointer"
                         style={{
                           borderBottom: '1px solid var(--t-line)',
                           backgroundColor: selected ? 'var(--t-active)' : 'transparent',
+                          borderLeft: selected
+                            ? `2px solid ${dotColor(item.bucket)}`
+                            : '2px solid transparent',
                         }}
                       >
                         <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -183,7 +246,7 @@ export function TodayView({
                               e.stopPropagation();
                               onToggleDone(item);
                             }}
-                            className="shrink-0 cursor-pointer"
+                            className="shrink-0 flex items-center justify-center cursor-pointer"
                             style={{ color: 'var(--t-ink-3)' }}
                             aria-label="Mark completed"
                           >
@@ -237,11 +300,11 @@ export function TodayView({
               <button
                 type="button"
                 onClick={() => setShowDone((s) => !s)}
-                className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium uppercase tracking-[0.06em] cursor-pointer"
+                className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium cursor-pointer"
                 style={{ color: 'var(--t-ink-3)' }}
               >
                 {showDone ? <ChevronDown size={13} strokeWidth={1.5} /> : <ChevronRight size={13} strokeWidth={1.5} />}
-                <span>DONE ({groups.done.length})</span>
+                <span>Done ({groups.done.length})</span>
               </button>
 
               {showDone && (
@@ -250,7 +313,7 @@ export function TodayView({
                     <div
                       key={item.id}
                       onClick={() => onSelect(item.id)}
-                      className="w-full px-2 py-2.5 flex items-center justify-between gap-4 row-hover cursor-pointer"
+                      className="w-full px-2.5 py-2.5 flex items-center justify-between gap-4 row-hover cursor-pointer"
                       style={{ borderBottom: '1px solid var(--t-line)' }}
                     >
                       <div className="flex items-center gap-3 min-w-0">
@@ -266,10 +329,7 @@ export function TodayView({
                         >
                           <CheckCircle2 size={16} strokeWidth={1.5} />
                         </button>
-                        <span
-                          className="text-[14px] line-through"
-                          style={{ color: 'var(--t-ink-3)' }}
-                        >
+                        <span className="text-[14px] line-through" style={{ color: 'var(--t-ink-3)' }}>
                           {item.title}
                         </span>
                       </div>

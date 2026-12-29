@@ -12,7 +12,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { isCanvasNote } from '@triage/shared';
-import type { Item, Note, Project } from '@triage/shared';
+import type { Capture, Item, Note, Project } from '@triage/shared';
 import type { NavView } from './Sidebar.tsx';
 
 interface CommandPaletteProps {
@@ -20,6 +20,7 @@ interface CommandPaletteProps {
   items: Item[];
   notes: Note[];
   projects: Project[];
+  captures: Capture[];
   onClose: () => void;
   onNavigateView: (view: NavView) => void;
   onSelectItem: (id: string) => void;
@@ -43,6 +44,7 @@ export function CommandPalette({
   items,
   notes,
   projects,
+  captures,
   onClose,
   onNavigateView,
   onSelectItem,
@@ -70,7 +72,9 @@ export function CommandPalette({
       {
         id: 'act-ai',
         group: 'Actions',
-        label: query.trim() ? `Propose AI plan for "${query.trim().slice(0, 48)}"` : 'Open opt-in AI proposal console',
+        label: query.trim()
+          ? `Propose AI plan for "${query.trim().slice(0, 48)}"`
+          : 'Open AI proposal console',
         meta: 'Preview first',
         icon: Terminal,
         onRun: () => onOpenAiConsole(query.trim()),
@@ -78,8 +82,8 @@ export function CommandPalette({
       {
         id: 'act-capture',
         group: 'Actions',
-        label: 'Capture new item',
-        meta: 'Strict outbox',
+        label: 'New item',
+        meta: 'Quick add',
         icon: Plus,
         onRun: onOpenCapture,
       },
@@ -116,18 +120,39 @@ export function CommandPalette({
     }
 
     const matchedNotes = notes
-      .filter((n) => !q || n.title.toLowerCase().includes(q))
+      .filter(
+        (n) =>
+          !q ||
+          n.title.toLowerCase().includes(q) ||
+          (!isCanvasNote(n) && n.bodyMd.toLowerCase().includes(q))
+      )
       .slice(0, 6);
     for (const note of matchedNotes) {
       const canvas = isCanvasNote(note);
       out.push({
         id: `note-${note.id}`,
-        group: canvas ? 'Canvases' : 'Notes',
+        group: canvas ? 'Boards' : 'Notes',
         label: note.title,
         meta: note.folder,
         icon: canvas ? PenTool : FileText,
         onRun: () => (canvas ? onOpenCanvas(note.id) : onOpenNote(note.id)),
       });
+    }
+
+    if (q) {
+      const matchedCaptures = captures
+        .filter((c) => !c.deletedAt && (c.rawText ?? '').toLowerCase().includes(q))
+        .slice(0, 4);
+      for (const cap of matchedCaptures) {
+        out.push({
+          id: `cap-${cap.id}`,
+          group: 'Captures',
+          label: (cap.rawText ?? '').slice(0, 72),
+          meta: cap.channel,
+          icon: Inbox,
+          onRun: () => onNavigateView('attention'),
+        });
+      }
     }
 
     const matchedProjects = projects
@@ -150,6 +175,7 @@ export function CommandPalette({
     items,
     notes,
     projects,
+    captures,
     onNavigateView,
     onSelectItem,
     onOpenNote,
@@ -183,19 +209,16 @@ export function CommandPalette({
           initial={prefersReducedMotion ? false : { opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.12 }}
-          className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4"
+          transition={{ duration: 0.07 }}
+          className="fixed inset-0 z-[1500] flex items-start justify-center pt-[12vh] px-4"
           style={{ backgroundColor: 'var(--t-overlay)' }}
           onClick={onClose}
         >
           <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Command palette"
-            initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.985, y: -6 }}
+            initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.99, y: -4 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.985, y: -4 }}
-            transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+            exit={{ opacity: 0, scale: 0.99, y: -3 }}
+            transition={{ duration: 0.08 }}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={handleKeyDown}
             className="w-full max-w-[560px] rounded-[12px] overflow-hidden"
@@ -218,8 +241,8 @@ export function CommandPalette({
                   setQuery(e.target.value);
                   setActiveIndex(0);
                 }}
-                placeholder="Search items, notes, canvases, projects, or type notice for AI..."
-                className="flex-1 bg-transparent text-[13px] focus:outline-none"
+                placeholder="Search items, notes, captures, boards, or projects..."
+                className="flex-1 bg-transparent text-[13px]"
                 style={{ color: 'var(--t-ink-1)' }}
               />
               <span className="keycap">Esc</span>
@@ -241,7 +264,7 @@ export function CommandPalette({
                     <div key={row.id}>
                       {showGroup && (
                         <div
-                          className="px-4 pt-2 pb-1 text-[11px] font-medium uppercase tracking-[0.04em]"
+                          className="px-4 pt-2 pb-1 text-xs font-medium"
                           style={{ color: 'var(--t-ink-3)' }}
                         >
                           {row.group}

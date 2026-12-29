@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BaseBoxShapeUtil,
   HTMLContainer,
@@ -15,6 +16,7 @@ import {
   BarChart3,
   Download,
   ExternalLink,
+  Image as ImageIcon,
   Link2,
   Plus,
   Search,
@@ -22,14 +24,16 @@ import {
 } from 'lucide-react';
 import {
   CANVAS_FOLDER,
+  formatRelativeTime,
   isCanvasNote,
   parseCanvasSnapshot,
   parseChartData,
   serializeCanvasSnapshot,
 } from '@triage/shared';
 import type { Item, Note, Project } from '@triage/shared';
+import { getDraft, getNoteById, saveDraftStrict } from '../db/dexie.ts';
 
-// ---------- Custom Shape 1: ChartCardShape (pure SVG bar / line / pie) ----------
+const CANVAS_SYNC_LIMIT_BYTES = 240_000; // Matches NoteSchema 250_000 char ceiling safely
 
 declare module 'tldraw' {
   export interface TLGlobalShapePropsMap {
@@ -39,6 +43,7 @@ declare module 'tldraw' {
       title: string;
       chartType: 'bar' | 'line' | 'pie';
       dataText: string;
+      editing: boolean;
     };
     'triage-link': {
       w: number;
@@ -51,7 +56,6 @@ declare module 'tldraw' {
   }
 }
 
-
 type ChartType = 'bar' | 'line' | 'pie';
 
 type TriageChartShape = TLBaseShape<
@@ -62,17 +66,25 @@ type TriageChartShape = TLBaseShape<
     title: string;
     chartType: ChartType;
     dataText: string;
+    editing: boolean;
   }
 >;
 
-const PIE_COLORS = ['#c9b896', '#8fa3b3', '#78a890', '#a89578', '#8d8b84', '#b88b7a'];
+const SERIES_COLORS = [
+  'var(--t-dot-acad)',
+  'var(--t-dot-eng)',
+  'var(--t-dot-career)',
+  'var(--t-dot-notice)',
+  'var(--t-ink-2)',
+  'var(--t-warn)',
+];
 
 function renderSvgChart(chartType: ChartType, raw: string) {
   const points = parseChartData(raw);
   if (points.length === 0) {
     return (
-      <div className="flex-1 flex items-center justify-center text-[11px] opacity-60">
-        Add CSV rows (label,value) or JSON array
+      <div className="flex-1 flex items-center justify-center text-[11px] opacity-65">
+        Click Edit data to add label,value rows
       </div>
     );
   }
@@ -95,26 +107,12 @@ function renderSvgChart(chartType: ChartType, raw: string) {
                 width={barW}
                 height={barH}
                 rx={3}
-                fill={PIE_COLORS[idx % PIE_COLORS.length]}
+                fill={SERIES_COLORS[idx % SERIES_COLORS.length]}
               />
-              <text
-                x={x + barW / 2}
-                y={128}
-                textAnchor="middle"
-                fontSize="9"
-                fill="currentColor"
-                opacity={0.7}
-              >
+              <text x={x + barW / 2} y={128} textAnchor="middle" fontSize="9" fill="currentColor" opacity={0.72}>
                 {p.label.slice(0, 8)}
               </text>
-              <text
-                x={x + barW / 2}
-                y={y - 4}
-                textAnchor="middle"
-                fontSize="9"
-                fill="currentColor"
-                opacity={0.85}
-              >
+              <text x={x + barW / 2} y={y - 4} textAnchor="middle" fontSize="9" fill="currentColor" opacity={0.88}>
                 {p.value}
               </text>
             </g>
@@ -126,19 +124,19 @@ function renderSvgChart(chartType: ChartType, raw: string) {
 
   if (chartType === 'line') {
     const stepX = points.length > 1 ? 240 / (points.length - 1) : 0;
-    const coords = points.map((p, idx) => {
-      const x = 20 + idx * stepX;
-      const y = 110 - (Math.max(0, p.value) / maxVal) * 90;
-      return { x, y, ...p };
-    });
+    const coords = points.map((p, idx) => ({
+      x: 20 + idx * stepX,
+      y: 110 - (Math.max(0, p.value) / maxVal) * 90,
+      ...p,
+    }));
     const pathD = coords.map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x} ${c.y}`).join(' ');
     return (
       <svg viewBox="0 0 280 140" className="w-full h-full">
-        <path d={pathD} fill="none" stroke="#c9b896" strokeWidth="2" strokeLinecap="round" />
+        <path d={pathD} fill="none" stroke="var(--t-accent)" strokeWidth="2" strokeLinecap="round" />
         {coords.map((c, idx) => (
           <g key={idx}>
-            <circle cx={c.x} cy={c.y} r={3.5} fill="#c9b896" />
-            <text x={c.x} y={128} textAnchor="middle" fontSize="9" fill="currentColor" opacity={0.7}>
+            <circle cx={c.x} cy={c.y} r={3.5} fill="var(--t-accent)" />
+            <text x={c.x} y={128} textAnchor="middle" fontSize="9" fill="currentColor" opacity={0.72}>
               {c.label.slice(0, 7)}
             </text>
           </g>
@@ -147,12 +145,11 @@ function renderSvgChart(chartType: ChartType, raw: string) {
     );
   }
 
-  // Pie chart
   const total = points.reduce((sum, p) => sum + Math.max(0, p.value), 0) || 1;
   let cumAngle = -Math.PI / 2;
-  const cx = 86;
+  const cx = 84;
   const cy = 70;
-  const r = 52;
+  const r = 50;
 
   return (
     <svg viewBox="0 0 280 140" className="w-full h-full">
@@ -165,12 +162,12 @@ function renderSvgChart(chartType: ChartType, raw: string) {
         const y2 = cy + r * Math.sin(cumAngle);
         const largeArc = slice > Math.PI ? 1 : 0;
         const d = `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
-        const fill = PIE_COLORS[idx % PIE_COLORS.length];
+        const fill = SERIES_COLORS[idx % SERIES_COLORS.length];
         return (
           <g key={idx}>
             <path d={d} fill={fill} />
-            <rect x={156} y={18 + idx * 18} width={8} height={8} rx={2} fill={fill} />
-            <text x={170} y={25 + idx * 18} fontSize="9.5" fill="currentColor" opacity={0.85}>
+            <rect x={152} y={18 + idx * 18} width={8} height={8} rx={2} fill={fill} />
+            <text x={166} y={25 + idx * 18} fontSize="9.5" fill="currentColor" opacity={0.88}>
               {p.label.slice(0, 11)} ({p.value})
             </text>
           </g>
@@ -188,15 +185,17 @@ class ChartCardShapeUtil extends BaseBoxShapeUtil<TriageChartShape> {
     title: T.string,
     chartType: T.literalEnum('bar', 'line', 'pie'),
     dataText: T.string,
+    editing: T.boolean,
   };
 
   override getDefaultProps(): TriageChartShape['props'] {
     return {
       w: 340,
-      h: 260,
-      title: 'Attendance & Study Hours',
+      h: 220,
+      title: 'Metrics chart',
       chartType: 'bar',
       dataText: 'label,value\nDM,88\nDSA,92\nOS,79\nCOA,84',
+      editing: false,
     };
   }
 
@@ -232,7 +231,7 @@ class ChartCardShapeUtil extends BaseBoxShapeUtil<TriageChartShape> {
             value={shape.props.title}
             onPointerDown={(e) => e.stopPropagation()}
             onChange={(e) => updateProps({ title: e.target.value })}
-            className="bg-transparent text-xs font-medium flex-1 min-w-0 focus:outline-none"
+            className="bg-transparent text-xs font-medium flex-1 min-w-0"
           />
           <div className="flex items-center gap-1 text-[10px] font-mono-num">
             {(['bar', 'line', 'pie'] as ChartType[]).map((ct) => (
@@ -251,22 +250,40 @@ class ChartCardShapeUtil extends BaseBoxShapeUtil<TriageChartShape> {
                 {ct}
               </button>
             ))}
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() =>
+                updateProps({
+                  editing: !shape.props.editing,
+                  h: !shape.props.editing ? Math.max(shape.props.h, 290) : 220,
+                })
+              }
+              className="px-1.5 py-0.5 rounded cursor-pointer"
+              style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-2)' }}
+            >
+              {shape.props.editing ? 'Done' : 'Edit data'}
+            </button>
           </div>
         </div>
 
-        <div className="flex-1 min-h-[110px]">{renderSvgChart(shape.props.chartType, shape.props.dataText)}</div>
+        <div className="flex-1 min-h-[120px]">
+          {renderSvgChart(shape.props.chartType, shape.props.dataText)}
+        </div>
 
-        <textarea
-          value={shape.props.dataText}
-          onPointerDown={(e) => e.stopPropagation()}
-          onChange={(e) => updateProps({ dataText: e.target.value })}
-          rows={3}
-          className="w-full rounded px-2 py-1 text-[10px] font-mono-num resize-none focus:outline-none subtle-scroll"
-          style={{
-            backgroundColor: 'var(--t-surface)',
-            color: 'var(--t-ink-2)',
-          }}
-        />
+        {shape.props.editing && (
+          <textarea
+            value={shape.props.dataText}
+            onPointerDown={(e) => e.stopPropagation()}
+            onChange={(e) => updateProps({ dataText: e.target.value })}
+            rows={4}
+            className="w-full rounded px-2 py-1 text-[10px] font-mono-num resize-none subtle-scroll"
+            style={{
+              backgroundColor: 'var(--t-surface)',
+              color: 'var(--t-ink-2)',
+            }}
+          />
+        )}
       </HTMLContainer>
     );
   }
@@ -277,8 +294,6 @@ class ChartCardShapeUtil extends BaseBoxShapeUtil<TriageChartShape> {
     return path;
   }
 }
-
-// ---------- Custom Shape 2: TriageLinkShape (navigates back to Item/Note/Project) ----------
 
 type TriageLinkShape = TLBaseShape<
   'triage-link',
@@ -312,8 +327,8 @@ function createTriageLinkShapeUtil(
         h: 78,
         entityType: 'item',
         entityId: '',
-        title: 'Linked Triage record',
-        subtitle: 'Click to open',
+        title: 'Linked item',
+        subtitle: 'Open record',
       };
     }
 
@@ -363,8 +378,6 @@ function createTriageLinkShapeUtil(
   };
 }
 
-// ---------- Main CanvasStudio Component ----------
-
 export interface CanvasStudioProps {
   notes: Note[];
   items: Item[];
@@ -372,7 +385,7 @@ export interface CanvasStudioProps {
   theme: 'obsidian' | 'paper';
   initialCanvasId?: string | null;
   onCreateCanvas: (title: string) => Promise<string>;
-  onSaveCanvasNote: (note: Note, patch: Partial<Note>) => void;
+  onSaveCanvasNote: (note: Note, patch: Partial<Note>) => Promise<void> | void;
   onDeleteCanvasNote: (note: Note) => void;
   onNavigateLinkedEntity: (entityType: 'item' | 'note' | 'project', entityId: string) => void;
 }
@@ -397,24 +410,23 @@ export default function CanvasStudio({
     initialCanvasId || canvasNotes[0]?.id || ''
   );
   const [search, setSearch] = useState('');
-  const [titleDraft, setTitleDraft] = useState(
-    canvasNotes.find((n) => n.id === (initialCanvasId || canvasNotes[0]?.id))?.title ?? ''
-  );
-  const [saveState, setSaveState] = useState<'idle' | 'pending' | 'local_saved' | 'warn_size' | 'blocked_size'>('idle');
-  const [sizeBytes, setSizeBytes] = useState(0);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [sizeExceededMsg, setSizeExceededMsg] = useState<string | null>(null);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editorReady, setEditorReady] = useState(false);
 
   const editorRef = useRef<Editor | null>(null);
   const saveTimerRef = useRef<number | null>(null);
-  const titleTimerRef = useRef<number | null>(null);
-  const pendingNoteRef = useRef<Note | null>(null);
-  const pendingTitleRef = useRef<{ note: Note; title: string } | null>(null);
-  const isHydratingRef = useRef(false);
+  const linkBtnRef = useRef<HTMLButtonElement | null>(null);
   const navRef = useRef(onNavigateLinkedEntity);
   navRef.current = onNavigateLinkedEntity;
+
+  const activeCanvas =
+    canvasNotes.find((n) => n.id === selectedId) ?? canvasNotes[0] ?? null;
+
+  // CRITICAL FIX: Always track the latest activeCanvas in a ref so debounced saves never use a stale version!
+  const activeCanvasRef = useRef<Note | null>(activeCanvas);
+  activeCanvasRef.current = activeCanvas;
 
   const shapeUtils = useMemo(
     () => [ChartCardShapeUtil, createTriageLinkShapeUtil(navRef)],
@@ -429,10 +441,6 @@ export default function CanvasStudio({
     }
   }, [initialCanvasId, canvasNotes, selectedId]);
 
-  const activeCanvas =
-    canvasNotes.find((n) => n.id === selectedId) ?? canvasNotes[0] ?? null;
-
-  // Sync tldraw dark/light preference with Triage theme
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor) return;
@@ -441,134 +449,98 @@ export default function CanvasStudio({
     });
   }, [theme, editorReady]);
 
-  // Sync editable title input when active canvas switches
-  useEffect(() => {
-    setTitleDraft(activeCanvas?.title ?? '');
-    setConfirmDeleteId(null);
-    setSaveState('idle');
-    setLoadError(null);
-  }, [activeCanvas?.id]);
+  const flushPersistNow = useCallback(async () => {
+    const editor = editorRef.current;
+    const current = activeCanvasRef.current;
+    if (!editor || !current) return;
 
-  // Persist snapshot immediately (used by debounce timer AND flush on switch/unmount/pagehide)
-  const commitSnapshotNow = useCallback(
-    (note: Note) => {
-      const editor = editorRef.current;
-      if (!editor) return;
-      try {
-        const rawSnapshot = getSnapshot(editor.store) as unknown as Record<string, unknown>;
-        const { bodyMd, sizeBytes: bytes, exceedsWarnLimit, exceedsHardLimit } =
-          serializeCanvasSnapshot(rawSnapshot);
-        setSizeBytes(bytes);
-        if (exceedsHardLimit) {
-          // NEVER enqueue an oversized note that NoteSchema (250k chars) would reject!
-          setSaveState('blocked_size');
-          return;
-        }
-        setSaveState(exceedsWarnLimit ? 'warn_size' : 'local_saved');
-        onSaveCanvasNote(note, { folder: CANVAS_FOLDER, bodyMd });
-      } catch {
-        setSaveState('blocked_size');
-      }
-    },
-    [onSaveCanvasNote]
-  );
+    // Fetch authoritative latest row from Dexie so version is NEVER stale
+    const freshNote = (await getNoteById(current.id)) ?? current;
+    const rawSnapshot = getSnapshot(editor.store) as unknown as Record<string, unknown>;
+    const { bodyMd, sizeBytes } = serializeCanvasSnapshot(rawSnapshot);
 
-  const flushPendingSave = useCallback(() => {
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
+    if (sizeBytes > CANVAS_SYNC_LIMIT_BYTES) {
+      // Preserve oversized draft locally instead of discarding on switch!
+      await saveDraftStrict(`canvas:${freshNote.id}:oversized`, bodyMd);
+      setSizeExceededMsg(
+        `Board is ${Math.round(sizeBytes / 1024)} KB (sync limit 240 KB). Kept locally — export SVG/PNG or remove large embedded images to sync.`
+      );
+      return;
     }
-    const target = pendingNoteRef.current;
-    if (target) {
-      pendingNoteRef.current = null;
-      commitSnapshotNow(target);
-    }
-    if (titleTimerRef.current) {
-      window.clearTimeout(titleTimerRef.current);
-      titleTimerRef.current = null;
-    }
-    const pendingTitle = pendingTitleRef.current;
-    if (pendingTitle) {
-      pendingTitleRef.current = null;
-      onSaveCanvasNote(pendingTitle.note, { title: pendingTitle.title.trim() || 'Untitled canvas' });
-    }
-  }, [commitSnapshotNow, onSaveCanvasNote]);
 
-  // Persist current tldraw store snapshot into active Canvas note (debounced 900 ms)
-  const schedulePersist = useCallback(
-    (note: Note) => {
-      if (isHydratingRef.current) return;
-      pendingNoteRef.current = note;
-      setSaveState('pending');
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = window.setTimeout(() => {
-        saveTimerRef.current = null;
-        pendingNoteRef.current = null;
-        commitSnapshotNow(note);
-      }, 900);
-    },
-    [commitSnapshotNow]
-  );
+    setSizeExceededMsg(null);
+    await onSaveCanvasNote(freshNote, { folder: CANVAS_FOLDER, bodyMd });
+  }, [onSaveCanvasNote]);
 
-  // Attach change listener to editor for active canvas + flush on switch/unmount/tab hide
+  const schedulePersist = useCallback(() => {
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      void flushPersistNow();
+    }, 850);
+  }, [flushPersistNow]);
+
+  // Load full canvas body from Dexie (or oversized local draft) when switching boards
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor || !activeCanvas) return;
 
-    const parsed = parseCanvasSnapshot(activeCanvas.bodyMd);
-    if (parsed.ok) {
-      isHydratingRef.current = true;
-      try {
-        loadSnapshot(editor.store, parsed.snapshot as Parameters<typeof loadSnapshot>[1]);
-      } catch {
-        setLoadError('Could not load saved snapshot schema; started fresh.');
-      } finally {
-        isHydratingRef.current = false;
+    let cancelled = false;
+    void (async () => {
+      const [fullRow, oversizedDraft] = await Promise.all([
+        getNoteById(activeCanvas.id),
+        getDraft(`canvas:${activeCanvas.id}:oversized`),
+      ]);
+      if (cancelled) return;
+
+      const sourceBody =
+        oversizedDraft &&
+        new Date(oversizedDraft.updatedAt).getTime() > new Date(fullRow?.updatedAt ?? 0).getTime()
+          ? oversizedDraft.content
+          : fullRow?.bodyMd ?? activeCanvas.bodyMd;
+
+      const parsed = parseCanvasSnapshot(sourceBody);
+      if (parsed.ok) {
+        try {
+          loadSnapshot(editor.store, parsed.snapshot as Parameters<typeof loadSnapshot>[1]);
+        } catch {
+          // fresh board
+        }
       }
-    } else if (parsed.error !== 'EMPTY_CANVAS_BODY') {
-      setLoadError(`Snapshot rejected (${parsed.error}).`);
-    }
+    })();
 
     const unlisten = editor.store.listen(
       () => {
-        schedulePersist(activeCanvas);
+        schedulePersist();
       },
       { source: 'user', scope: 'document' }
     );
 
-    const handlePageHide = () => flushPendingSave();
-    const handleVisibility = () => {
-      if (document.visibilityState === 'hidden') flushPendingSave();
-    };
-    window.addEventListener('pagehide', handlePageHide);
-    document.addEventListener('visibilitychange', handleVisibility);
-
     return () => {
+      cancelled = true;
       unlisten();
-      window.removeEventListener('pagehide', handlePageHide);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      flushPendingSave();
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        void flushPersistNow();
+      }
     };
-  }, [activeCanvas?.id, editorReady, schedulePersist, flushPendingSave]);
+  }, [activeCanvas?.id, editorReady, schedulePersist, flushPersistNow]);
 
   const handleInsertChart = () => {
     const editor = editorRef.current;
     if (!editor) return;
     const center = editor.getViewportPageBounds().center;
-    const count = editor.getCurrentPageShapeIds().size;
-    const dx = (count % 5) * 44 - 88;
-    const dy = Math.floor((count % 10) / 5) * 40;
     editor.createShape({
       id: createShapeId(),
       type: 'triage-chart',
-      x: center.x - 170 + (count === 0 ? 0 : dx),
-      y: center.y - 130 + (count === 0 ? 0 : dy),
+      x: center.x - 170,
+      y: center.y - 110,
       props: {
         w: 340,
-        h: 260,
-        title: 'Study & Project Metrics',
+        h: 220,
+        title: 'Study & project metrics',
         chartType: 'bar',
         dataText: 'label,value\nUnit 1,85\nUnit 2,92\nUnit 3,78\nUnit 4,88',
+        editing: false,
       },
     });
   };
@@ -582,14 +554,11 @@ export default function CanvasStudio({
     const editor = editorRef.current;
     if (!editor) return;
     const center = editor.getViewportPageBounds().center;
-    const count = editor.getCurrentPageShapeIds().size;
-    const dx = count === 0 ? 0 : ((count % 4) - 1) * 48 + 180;
-    const dy = count === 0 ? 0 : (count % 4) * 32 - 40;
     editor.createShape({
       id: createShapeId(),
       type: 'triage-link',
-      x: center.x - 120 + dx,
-      y: center.y - 40 + dy,
+      x: center.x - 120,
+      y: center.y - 40,
       props: { w: 240, h: 78, entityType, entityId, title, subtitle },
     });
     setLinkPickerOpen(false);
@@ -606,22 +575,39 @@ export default function CanvasStudio({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const safeName = (activeCanvas?.title || 'triage-canvas')
-      .replace(/[^a-zA-Z0-9._-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 80) || 'triage-canvas';
-    a.download = `${safeName}.svg`;
+    a.download = `${(activeCanvas?.title || 'triage-canvas').replace(/\s+/g, '-')}.svg`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleExportPng = async () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const ids = Array.from(editor.getCurrentPageShapeIds());
+    if (ids.length === 0) return;
+    try {
+      const { blob } = await editor.toImage(ids, { format: 'png', background: true, scale: 2 });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(activeCanvas?.title || 'triage-canvas').replace(/\s+/g, '-')}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      // Fallback to SVG if PNG rasterization is unavailable
+      await handleExportSvg();
+    }
   };
 
   const filteredCanvases = canvasNotes.filter(
     (c) => !search.trim() || c.title.toLowerCase().includes(search.trim().toLowerCase())
   );
 
+  const linkPopoverPos = linkBtnRef.current?.getBoundingClientRect();
+
   return (
     <div className="flex h-full min-h-0">
-      {/* Slim multi-canvas switcher */}
+      {/* Desktop multi-canvas switcher */}
       <aside
         className="w-[216px] shrink-0 hidden md:flex flex-col h-full"
         style={{ borderRight: '1px solid var(--t-line)', backgroundColor: 'var(--t-sidebar)' }}
@@ -637,20 +623,21 @@ export default function CanvasStudio({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Canvases..."
-                className="bg-transparent w-full focus:outline-none"
+                placeholder="Boards..."
+                className="bg-transparent w-full"
                 style={{ color: 'var(--t-ink-1)' }}
               />
             </div>
             <button
               type="button"
               onClick={async () => {
-                const id = await onCreateCanvas(`Canvas ${canvasNotes.length + 1}`);
+                const id = await onCreateCanvas(`Board ${canvasNotes.length + 1}`);
                 setSelectedId(id);
               }}
               className="h-7 w-7 rounded-[6px] flex items-center justify-center cursor-pointer"
               style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
-              title="New canvas"
+              title="New board"
+              aria-label="New board"
             >
               <Plus size={14} strokeWidth={1.75} />
             </button>
@@ -658,73 +645,54 @@ export default function CanvasStudio({
         </div>
 
         <div className="flex-1 overflow-y-auto subtle-scroll p-2 space-y-0.5">
-          {filteredCanvases.length === 0 ? (
-            <div className="px-2.5 py-6 text-center text-xs" style={{ color: 'var(--t-ink-3)' }}>
-              {search.trim() ? `No canvases match "${search.trim()}"` : 'No canvases yet.'}
-            </div>
-          ) : (
-            filteredCanvases.map((c) => {
-              const active = c.id === activeCanvas?.id;
-              const confirming = confirmDeleteId === c.id;
-              return (
-                <div
-                  key={c.id}
-                  className="group px-1.5 py-1 rounded-[6px] flex items-center justify-between gap-1 row-hover"
-                  style={{ backgroundColor: active ? 'var(--t-active)' : 'transparent' }}
-                >
+          {filteredCanvases.map((c) => {
+            const active = c.id === activeCanvas?.id;
+            const confirming = confirmDeleteId === c.id;
+            return (
+              <div
+                key={c.id}
+                onClick={() => setSelectedId(c.id)}
+                className="group px-2.5 py-2 rounded-[6px] flex items-center justify-between gap-2 row-hover cursor-pointer"
+                style={{ backgroundColor: active ? 'var(--t-active)' : 'transparent' }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[13px] truncate" style={{ color: active ? 'var(--t-ink-1)' : 'var(--t-ink-2)' }}>
+                    {c.title}
+                  </div>
+                  <div className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                    {formatRelativeTime(c.updatedAt)}
+                  </div>
+                </div>
+                {confirming ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      flushPendingSave();
-                      setSelectedId(c.id);
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteCanvasNote(c);
+                      setConfirmDeleteId(null);
                     }}
-                    className="flex-1 min-w-0 px-1 py-1 text-left cursor-pointer"
+                    className="px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer shrink-0"
+                    style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
                   >
-                    <div className="text-[13px] truncate" style={{ color: active ? 'var(--t-ink-1)' : 'var(--t-ink-2)' }}>
-                      {c.title}
-                    </div>
-                    <div className="text-[10px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                      v{c.version}
-                    </div>
+                    Delete
                   </button>
-                  {confirming ? (
-                    <div className="flex items-center gap-1 shrink-0 text-[10px]">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmDeleteId(null);
-                          onDeleteCanvasNote(c);
-                        }}
-                        className="px-1.5 py-0.5 rounded font-medium cursor-pointer"
-                        style={{ backgroundColor: 'var(--t-danger)', color: '#fff' }}
-                      >
-                        Delete
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="px-1 py-0.5 rounded cursor-pointer"
-                        style={{ color: 'var(--t-ink-3)' }}
-                      >
-                        No
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(c.id)}
-                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 cursor-pointer"
-                      style={{ color: 'var(--t-ink-3)' }}
-                      title="Delete canvas"
-                      aria-label={`Delete canvas ${c.title}`}
-                    >
-                      <Trash2 size={12} strokeWidth={1.5} />
-                    </button>
-                  )}
-                </div>
-              );
-            })
-          )}
+                ) : (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmDeleteId(c.id);
+                    }}
+                    className="opacity-0 group-hover:opacity-100 p-1 cursor-pointer"
+                    style={{ color: 'var(--t-ink-3)' }}
+                    title="Delete board"
+                  >
+                    <Trash2 size={12} strokeWidth={1.5} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       </aside>
 
@@ -733,83 +701,50 @@ export default function CanvasStudio({
         {activeCanvas ? (
           <>
             <div
-              className="h-10 px-3 md:px-4 flex items-center justify-between gap-2 shrink-0"
+              className="min-h-10 px-3 md:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0"
               style={{ borderBottom: '1px solid var(--t-line)', backgroundColor: 'var(--t-bg)' }}
             >
-              {/* Mobile canvas switcher (< md) */}
-              <select
-                value={activeCanvas.id}
-                onChange={(e) => {
-                  flushPendingSave();
-                  setSelectedId(e.target.value);
-                }}
-                aria-label="Switch canvas"
-                className="md:hidden h-7 max-w-[130px] px-1.5 rounded-[6px] text-xs"
-                style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-              >
-                {canvasNotes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.title}
-                  </option>
-                ))}
-              </select>
+              {/* Mobile board picker + rename + new/delete */}
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                {canvasNotes.length > 1 && (
+                  <select
+                    value={activeCanvas.id}
+                    onChange={(e) => setSelectedId(e.target.value)}
+                    className="md:hidden h-7 px-2 rounded-[6px] text-xs max-w-[130px]"
+                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+                    aria-label="Select board"
+                  >
+                    {canvasNotes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
 
-              <input
-                type="text"
-                value={titleDraft}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setTitleDraft(next);
-                  pendingTitleRef.current = { note: activeCanvas, title: next };
-                  if (titleTimerRef.current) window.clearTimeout(titleTimerRef.current);
-                  titleTimerRef.current = window.setTimeout(() => {
-                    titleTimerRef.current = null;
-                    pendingTitleRef.current = null;
-                    onSaveCanvasNote(activeCanvas, { title: next.trim() || 'Untitled canvas' });
-                  }, 500);
-                }}
-                onBlur={() => flushPendingSave()}
-                className="hidden md:block bg-transparent text-xs font-medium focus:outline-none min-w-0 flex-1"
-                style={{ color: 'var(--t-ink-1)' }}
-                aria-label="Canvas title"
-              />
+                <input
+                  type="text"
+                  value={activeCanvas.title}
+                  onChange={(e) => void onSaveCanvasNote(activeCanvas, { title: e.target.value })}
+                  className="bg-transparent text-xs font-medium min-w-0 flex-1"
+                  style={{ color: 'var(--t-ink-1)' }}
+                  aria-label="Board title"
+                />
+              </div>
 
               <div className="flex items-center gap-1.5 text-xs shrink-0">
-                {loadError && (
-                  <span className="text-[11px] font-mono-num mr-1" style={{ color: 'var(--t-danger)' }}>
-                    {loadError}
-                  </span>
-                )}
-                {saveState === 'blocked_size' && (
-                  <span
-                    className="flex items-center gap-1 text-[11px] font-mono-num mr-1"
-                    style={{ color: 'var(--t-danger)' }}
-                    title="Canvas exceeds 240 KB sync ceiling (NoteSchema max 250,000 chars). Export SVG or remove embedded images."
-                  >
-                    <AlertTriangle size={12} strokeWidth={1.5} />
-                    <span>Save blocked &gt;240 KB</span>
-                  </span>
-                )}
-                {saveState === 'warn_size' && (
-                  <span
-                    className="flex items-center gap-1 text-[11px] font-mono-num mr-1"
-                    style={{ color: 'var(--t-warn)' }}
-                    title={`Canvas is ${Math.round(sizeBytes / 1000)} KB (hard sync limit is 240 KB).`}
-                  >
-                    <AlertTriangle size={12} strokeWidth={1.5} />
-                    <span>{Math.round(sizeBytes / 1000)} KB / 240 KB</span>
-                  </span>
-                )}
-                {saveState === 'pending' && (
-                  <span className="hidden sm:inline text-[11px] font-mono-num mr-1" style={{ color: 'var(--t-ink-3)' }}>
-                    Saving…
-                  </span>
-                )}
-                {saveState === 'local_saved' && (
-                  <span className="hidden sm:inline text-[11px] font-mono-num mr-1" style={{ color: 'var(--t-ink-3)' }}>
-                    Saved locally
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const id = await onCreateCanvas(`Board ${canvasNotes.length + 1}`);
+                    setSelectedId(id);
+                  }}
+                  className="md:hidden h-7 px-2 rounded-[6px] flex items-center gap-1 cursor-pointer"
+                  style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                >
+                  <Plus size={12} strokeWidth={1.75} />
+                  <span>New</span>
+                </button>
 
                 <button
                   type="button"
@@ -818,10 +753,11 @@ export default function CanvasStudio({
                   style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-2)' }}
                 >
                   <BarChart3 size={13} strokeWidth={1.5} />
-                  <span className="hidden sm:inline">Chart card</span>
+                  <span className="hidden sm:inline">Chart</span>
                 </button>
 
                 <button
+                  ref={linkBtnRef}
                   type="button"
                   onClick={() => setLinkPickerOpen((o) => !o)}
                   className="h-7 px-2.5 rounded-[6px] flex items-center gap-1.5 row-hover cursor-pointer"
@@ -829,6 +765,16 @@ export default function CanvasStudio({
                 >
                   <Link2 size={13} strokeWidth={1.5} />
                   <span className="hidden sm:inline">Link record</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleExportPng()}
+                  className="h-7 px-2.5 rounded-[6px] flex items-center gap-1.5 row-hover cursor-pointer"
+                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-2)' }}
+                >
+                  <ImageIcon size={13} strokeWidth={1.5} />
+                  <span className="hidden sm:inline">PNG</span>
                 </button>
 
                 <button
@@ -843,43 +789,70 @@ export default function CanvasStudio({
               </div>
             </div>
 
-            {linkPickerOpen && (
+            {sizeExceededMsg && (
               <div
-                className="absolute top-12 right-4 z-[1000] w-72 max-h-80 overflow-y-auto subtle-scroll rounded-[8px] p-2 space-y-1 text-xs"
+                className="px-4 py-2 text-xs flex items-center gap-2 shrink-0"
                 style={{
                   backgroundColor: 'var(--t-elevated)',
-                  border: '1px solid var(--t-line-strong)',
-                  boxShadow: 'var(--t-shadow-modal)',
+                  borderBottom: '1px solid var(--t-line)',
+                  color: 'var(--t-warn)',
                 }}
               >
-                <div className="px-2 py-1 text-[11px] font-medium uppercase" style={{ color: 'var(--t-ink-3)' }}>
-                  Insert Triage link card
-                </div>
-                {items.slice(0, 6).map((i) => (
-                  <button
-                    key={i.id}
-                    type="button"
-                    onClick={() => handleInsertLink('item', i.id, i.title, `${i.bucket} · ${i.status}`)}
-                    className="w-full px-2 py-1.5 rounded text-left row-hover truncate cursor-pointer"
-                  >
-                    Item: {i.title}
-                  </button>
-                ))}
-                {projects.slice(0, 5).map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => handleInsertLink('project', p.id, p.name, p.domain)}
-                    className="w-full px-2 py-1.5 rounded text-left row-hover truncate cursor-pointer"
-                  >
-                    Project: {p.name}
-                  </button>
-                ))}
+                <AlertTriangle size={13} strokeWidth={1.5} className="shrink-0" />
+                <span>{sizeExceededMsg}</span>
               </div>
             )}
 
+            {/* Portal Link record popover to document.body (z-[2000]) so tldraw style panel never covers it */}
+            {linkPickerOpen &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  className="fixed inset-0 z-[2000]"
+                  onClick={() => setLinkPickerOpen(false)}
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="fixed w-72 max-h-80 overflow-y-auto subtle-scroll rounded-[8px] p-2 space-y-1 text-xs"
+                    style={{
+                      top: (linkPopoverPos?.bottom ?? 56) + 6,
+                      right: Math.max(12, window.innerWidth - (linkPopoverPos?.right ?? window.innerWidth - 16)),
+                      backgroundColor: 'var(--t-elevated)',
+                      border: '1px solid var(--t-line-strong)',
+                      boxShadow: 'var(--t-shadow-modal)',
+                      color: 'var(--t-ink-1)',
+                    }}
+                  >
+                    <div className="px-2 py-1 text-xs font-medium" style={{ color: 'var(--t-ink-3)' }}>
+                      Link a Triage record
+                    </div>
+                    {items.slice(0, 8).map((i) => (
+                      <button
+                        key={i.id}
+                        type="button"
+                        onClick={() => handleInsertLink('item', i.id, i.title, `${i.bucket} · ${i.status}`)}
+                        className="w-full px-2 py-1.5 rounded text-left row-hover truncate cursor-pointer"
+                      >
+                        Item: {i.title}
+                      </button>
+                    ))}
+                    {projects.slice(0, 6).map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => handleInsertLink('project', p.id, p.name, p.domain)}
+                        className="w-full px-2 py-1.5 rounded text-left row-hover truncate cursor-pointer"
+                      >
+                        Project: {p.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>,
+                document.body
+              )}
+
             {/* tldraw Canvas — Hobby watermark kept completely untouched! */}
-            <div className="flex-1 min-h-0 relative isolate z-0">
+            <div className="flex-1 min-h-0 relative triage-canvas-host">
               <Tldraw
                 key={activeCanvas.id}
                 shapeUtils={shapeUtils}
@@ -898,19 +871,19 @@ export default function CanvasStudio({
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
             <div className="text-sm font-medium">Canvas Studio</div>
             <p className="text-xs max-w-sm m-0" style={{ color: 'var(--t-ink-3)' }}>
-              Freehand ink, shapes, rich text, SVG chart cards, and linked Triage records — synced
-              offline inside your Notes store with zero extra database tables.
+              Sketch architecture diagrams, annotate ideas, build quick charts, and link your tasks
+              and projects on an infinite whiteboard.
             </p>
             <button
               type="button"
               onClick={async () => {
-                const id = await onCreateCanvas('Architecture Board');
+                const id = await onCreateCanvas('Architecture board');
                 setSelectedId(id);
               }}
               className="h-8 px-4 rounded-[7px] text-xs font-medium cursor-pointer"
               style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
             >
-              + New canvas
+              + New board
             </button>
           </div>
         )}

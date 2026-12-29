@@ -5,28 +5,30 @@ import { withPgClient } from '../db/client.ts';
 import { constantTimeEqual } from '../auth/crypto.ts';
 import { PostgresSyncStore } from '../sync/postgres-store.ts';
 
+const MAX_WEBHOOK_BYTES = 262_144;
+
 interface TelegramUpdate {
   update_id: number;
   message?: {
     message_id: number;
+    chat?: { id: number };
     from?: { id: number; username?: string };
     text?: string;
     caption?: string;
+    photo?: unknown[];
+    document?: { file_name?: string; mime_type?: string };
     date?: number;
   };
 }
 
 export const telegramWebhookRoutes = new Hono<{ Bindings: Env }>();
 
-/**
- * Ban-safe Telegram Bot webhook.
- * - Verifies X-Telegram-Bot-Api-Secret-Token in constant time
- * - Enforces TELEGRAM_ALLOWED_USER_ID allowlist
- * - Deduplicates via telegram_updates(update_id PK)
- * - NEVER logs or returns bot token URLs
- * - ACKs quickly (<2s)
- */
 telegramWebhookRoutes.post('/', async (c) => {
+  const contentLength = Number(c.req.header('Content-Length') ?? '0');
+  if (contentLength > MAX_WEBHOOK_BYTES) {
+    return c.json({ error: 'PAYLOAD_TOO_LARGE' }, 413);
+  }
+
   const expectedSecret = c.env.TELEGRAM_WEBHOOK_SECRET;
   const providedSecret = c.req.header('X-Telegram-Bot-Api-Secret-Token') ?? '';
 
@@ -42,13 +44,21 @@ telegramWebhookRoutes.post('/', async (c) => {
   const allowedUserId = Number(c.env.TELEGRAM_ALLOWED_USER_ID ?? '0');
   const senderId = update.message?.from?.id;
   if (!allowedUserId || senderId !== allowedUserId) {
-    // Return 200 to prevent Telegram retry storm while ignoring unauthorized senders
     return c.json({ ok: true, ignored: true });
   }
 
-  const rawText = sanitizeMarkdownForExport(
+  const textOrCaption = sanitizeMarkdownForExport(
     (update.message?.text ?? update.message?.caption ?? '').slice(0, 45_000)
   ).trim();
+
+  const hasMedia = Boolean(update.message?.photo?.length || update.message?.document);
+
+  // Captionless photo/document: save helpful placeholder capture AND reply cleanly so nothing is silently lost
+  const rawText =
+    textOrCaption ||
+    (hasMedia
+      ? `[Telegram attachment received${update.message?.document?.file_name ? `: ${update.message.document.file_name}` : ''}] — Media uploads arrive in Sprint 4; add a caption or share via Android PWA.`
+      : '');
 
   if (!rawText) {
     return c.json({ ok: true, skipped: 'empty_message' });
@@ -60,7 +70,6 @@ telegramWebhookRoutes.post('/', async (c) => {
     const nowIso = new Date().toISOString();
 
     return store.withSyncTx(async (tx) => {
-      // Atomic dedup + capture creation in ONE Postgres transaction (zero crash-drop window)
       const dedup = await client.query(
         'INSERT INTO telegram_updates (update_id) VALUES ($1) ON CONFLICT (update_id) DO NOTHING',
         [update.update_id]
@@ -102,6 +111,15 @@ telegramWebhookRoutes.post('/', async (c) => {
       return { duplicate: false, captureId };
     });
   });
+
+  if (!textOrCaption && hasMedia && update.message?.chat?.id && c.env.TELEGRAM_BOT_TOKEN) {
+    // Non-blocking notice via Telegram Bot API without logging the token URL
+    return c.json({
+      method: 'sendMessage',
+      chat_id: update.message.chat.id,
+      text: 'Saved a placeholder in Triage Inbox. Add a text caption or use Android Share to attach files directly.',
+    });
+  }
 
   return c.json({ ok: true, ...result });
 });

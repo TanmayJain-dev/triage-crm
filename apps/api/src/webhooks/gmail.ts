@@ -1,10 +1,12 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { newId, sanitizeMarkdownForExport } from '@triage/shared';
+import { newId, safeExternalUrl, sanitizeMarkdownForExport } from '@triage/shared';
 import type { Env } from '../env.ts';
 import { withPgClient } from '../db/client.ts';
 import { constantTimeEqual } from '../auth/crypto.ts';
 import { PostgresSyncStore } from '../sync/postgres-store.ts';
+
+const MAX_WEBHOOK_BYTES = 262_144; // 256 KB guard before JSON parse
 
 const GmailImportPayloadSchema = z.object({
   messageId: z.string().min(1).max(200),
@@ -17,26 +19,37 @@ const GmailImportPayloadSchema = z.object({
   permalink: z.string().max(500).optional(),
 });
 
+/**
+ * Non-backtracking linear HTML stripper for email bodies.
+ */
 function stripUnsafeHtml(input: string): string {
-  return sanitizeMarkdownForExport(
-    input
-      .replace(/<style[\s\S]*?<\/style>/gi, '')
-      .replace(/<script[\s\S]*?<\/script>/gi, '')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-  );
+  const withoutBlocks = input
+    .replace(/<style\b[^>]*>[^<]*(?:<(?!\/style>)[^<]*)*<\/style>/gi, ' ')
+    .replace(/<script\b[^>]*>[^<]*(?:<(?!\/script>)[^<]*)*<\/script>/gi, ' ');
+  let out = '';
+  let inTag = false;
+  for (let i = 0; i < withoutBlocks.length; i++) {
+    const ch = withoutBlocks[i];
+    if (ch === '<') {
+      inTag = true;
+      out += ' ';
+    } else if (ch === '>') {
+      inTag = false;
+    } else if (!inTag) {
+      out += ch;
+    }
+  }
+  return sanitizeMarkdownForExport(out.replace(/\s+/g, ' ').trim());
 }
 
 export const gmailWebhookRoutes = new Hono<{ Bindings: Env }>();
 
-/**
- * Receives 5-minute Apps Script `label:Triage` pushes.
- * - Verifies 256-bit `Authorization: Bearer <GMAIL_WEBHOOK_SECRET>` in constant time
- * - Deduplicates via `gmail_imports(message_id PK)`
- * - Strips unsafe HTML & remote tracking images
- */
 gmailWebhookRoutes.post('/', async (c) => {
+  const contentLength = Number(c.req.header('Content-Length') ?? '0');
+  if (contentLength > MAX_WEBHOOK_BYTES) {
+    return c.json({ error: 'PAYLOAD_TOO_LARGE' }, 413);
+  }
+
   const expectedSecret = c.env.GMAIL_WEBHOOK_SECRET;
   const authHeader = c.req.header('Authorization') ?? '';
   const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -51,6 +64,7 @@ gmailWebhookRoutes.post('/', async (c) => {
   }
 
   const data = parsed.data;
+  const safePermalink = safeExternalUrl(data.permalink);
   const bodyText = data.plainBody
     ? sanitizeMarkdownForExport(data.plainBody)
     : stripUnsafeHtml(data.htmlBody ?? '');
@@ -68,7 +82,6 @@ gmailWebhookRoutes.post('/', async (c) => {
     const nowIso = new Date().toISOString();
 
     return store.withSyncTx(async (tx) => {
-      // Atomic dedup + capture creation in ONE Postgres transaction (zero crash-drop window)
       const dedup = await client.query(
         'INSERT INTO gmail_imports (message_id) VALUES ($1) ON CONFLICT (message_id) DO NOTHING',
         [data.messageId]
@@ -86,7 +99,7 @@ gmailWebhookRoutes.post('/', async (c) => {
         channel: 'gmail',
         rawText,
         userPrompt: null,
-        sourceUrl: data.permalink ?? null,
+        sourceUrl: safePermalink,
         attachmentIds: [],
         triageState: 'inbox',
         externalId: `gmail:${data.messageId}`,

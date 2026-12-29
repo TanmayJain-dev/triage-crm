@@ -1,17 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
+  Eye,
   FileText,
   PanelRight,
+  Pencil,
   Plus,
   Search,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { isCanvasNote } from '@triage/shared';
+import { formatRelativeTime, isCanvasNote } from '@triage/shared';
 import type { Note } from '@triage/shared';
-import { clearDraft, getDraft, saveDraftStrict } from '../db/dexie.ts';
+import { clearDraft, getDraft, getNoteById, saveDraftStrict } from '../db/dexie.ts';
 import { fetchDriveFileBlobUrl, hasValidDriveToken } from '../lib/drive.ts';
 
 interface NotesPdfViewProps {
@@ -21,6 +23,55 @@ interface NotesPdfViewProps {
   onCreateNote: (title: string, folder: string) => Promise<string | void> | void;
   onDeleteNote: (note: Note) => void;
   onExportJson: () => void;
+}
+
+/**
+ * Safe React-only Markdown preview renderer (ZERO dangerouslySetInnerHTML!).
+ */
+function SafeMarkdownPreview({ text }: { text: string }) {
+  const lines = text.split(/\r?\n/);
+  return (
+    <div className="space-y-2.5 text-[15px] leading-[1.7]" style={{ color: 'var(--t-ink-1)' }}>
+      {lines.map((line, idx) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={idx} className="h-2" />;
+        if (trimmed.startsWith('### ')) {
+          return (
+            <h3 key={idx} className="text-[16px] font-semibold tracking-[-0.01em] pt-2 m-0">
+              {trimmed.slice(4)}
+            </h3>
+          );
+        }
+        if (trimmed.startsWith('## ')) {
+          return (
+            <h2 key={idx} className="text-[18px] font-semibold tracking-[-0.015em] pt-2 m-0">
+              {trimmed.slice(3)}
+            </h2>
+          );
+        }
+        if (trimmed.startsWith('# ')) {
+          return (
+            <h1 key={idx} className="text-[21px] font-semibold tracking-[-0.02em] pt-2 m-0">
+              {trimmed.slice(2)}
+            </h1>
+          );
+        }
+        if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+          return (
+            <div key={idx} className="flex items-start gap-2.5 pl-1">
+              <span className="mt-2 w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: 'var(--t-ink-3)' }} />
+              <span>{trimmed.slice(2)}</span>
+            </div>
+          );
+        }
+        return (
+          <p key={idx} className="m-0 whitespace-pre-wrap break-words">
+            {line}
+          </p>
+        );
+      })}
+    </div>
+  );
 }
 
 export function NotesPdfView({
@@ -45,6 +96,8 @@ export function NotesPdfView({
   const [draftFolder, setDraftFolder] = useState('General');
   const [draftBody, setDraftBody] = useState('');
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
+  const [previewMode, setPreviewMode] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const [pdfPaneOpen, setPdfPaneOpen] = useState(false);
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
@@ -53,12 +106,99 @@ export function NotesPdfView({
   const [driveError, setDriveError] = useState<string | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
+  const pendingFlushRef = useRef<(() => void) | null>(null);
+
+  const selectedNote =
+    markdownNotes.find((n) => n.id === selectedNoteId) ?? markdownNotes[0] ?? null;
+
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (pendingFlushRef.current) {
+      const fn = pendingFlushRef.current;
+      pendingFlushRef.current = null;
+      fn();
+    }
+  }, []);
 
   useEffect(() => {
     if (initialNoteId && markdownNotes.some((n) => n.id === initialNoteId)) {
+      flushPendingSave();
       setSelectedNoteId(initialNoteId);
     }
-  }, [initialNoteId, markdownNotes]);
+  }, [initialNoteId, markdownNotes, flushPendingSave]);
+
+  // Separate effect for PDF Blob URL cleanup (NEVER cancels pending note autosave!)
+  useEffect(() => {
+    return () => {
+      if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
+    };
+  }, [pdfBlobUrl]);
+
+  // Flush pending note edits on unmount, pagehide, and visibilitychange
+  useEffect(() => {
+    const handleFlush = () => flushPendingSave();
+    const handleVis = () => {
+      if (document.visibilityState === 'hidden') flushPendingSave();
+    };
+    window.addEventListener('pagehide', handleFlush);
+    document.addEventListener('visibilitychange', handleVis);
+    return () => {
+      window.removeEventListener('pagehide', handleFlush);
+      document.removeEventListener('visibilitychange', handleVis);
+      flushPendingSave();
+    };
+  }, [flushPendingSave]);
+
+  useEffect(() => {
+    if (!selectedNote) return;
+    setSelectedNoteId(selectedNote.id);
+    setConfirmDelete(false);
+    let active = true;
+    void Promise.all([
+      getNoteById(selectedNote.id),
+      getDraft(`note:${selectedNote.id}:title`),
+      getDraft(`note:${selectedNote.id}:body`),
+    ]).then(([fullNote, tDraft, bDraft]) => {
+      if (!active) return;
+      const base = fullNote ?? selectedNote;
+      const noteTime = new Date(base.updatedAt).getTime();
+      const useTitleDraft =
+        tDraft && new Date(tDraft.updatedAt).getTime() > noteTime ? tDraft.content : base.title;
+      const useBodyDraft =
+        bDraft && new Date(bDraft.updatedAt).getTime() > noteTime ? bDraft.content : base.bodyMd;
+      setDraftTitle(useTitleDraft);
+      setDraftFolder(base.folder || 'General');
+      setDraftBody(useBodyDraft);
+      setSaveState('saved');
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedNote?.id]);
+
+  const scheduleAutoSave = (note: Note, nextTitle: string, nextFolder: string, nextBody: string) => {
+    setSaveState('saving');
+    const commit = () => {
+      onSaveNote(note, {
+        title: nextTitle.trim() || 'Untitled note',
+        folder: nextFolder.trim() || 'General',
+        bodyMd: nextBody,
+      });
+      void clearDraft(`note:${note.id}:title`);
+      void clearDraft(`note:${note.id}:body`);
+      setSaveState('saved');
+    };
+    pendingFlushRef.current = commit;
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      pendingFlushRef.current = null;
+      commit();
+    }, 650);
+  };
 
   const folders = useMemo(() => {
     const set = new Set<string>(['All']);
@@ -75,53 +215,10 @@ export function NotesPdfView({
     });
   }, [markdownNotes, search, folderFilter]);
 
-  const selectedNote =
-    markdownNotes.find((n) => n.id === selectedNoteId) ?? filteredNotes[0] ?? null;
-
-  useEffect(() => {
-    if (!selectedNote) return;
-    setSelectedNoteId(selectedNote.id);
-    let active = true;
-    void Promise.all([
-      getDraft(`note:${selectedNote.id}:title`),
-      getDraft(`note:${selectedNote.id}:body`),
-    ]).then(([tDraft, bDraft]) => {
-      if (!active) return;
-      const noteTime = new Date(selectedNote.updatedAt).getTime();
-      const useTitleDraft =
-        tDraft && new Date(tDraft.updatedAt).getTime() > noteTime ? tDraft.content : selectedNote.title;
-      const useBodyDraft =
-        bDraft && new Date(bDraft.updatedAt).getTime() > noteTime ? bDraft.content : selectedNote.bodyMd;
-      setDraftTitle(useTitleDraft);
-      setDraftFolder(selectedNote.folder || 'General');
-      setDraftBody(useBodyDraft);
-      setSaveState('saved');
-    });
-    return () => {
-      active = false;
-    };
-  }, [selectedNote?.id]);
-
-  useEffect(() => {
-    return () => {
-      if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    };
-  }, [pdfBlobUrl]);
-
-  const scheduleAutoSave = (note: Note, nextTitle: string, nextFolder: string, nextBody: string) => {
-    setSaveState('saving');
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      onSaveNote(note, {
-        title: nextTitle.trim() || 'Untitled note',
-        folder: nextFolder.trim() || 'General',
-        bodyMd: nextBody,
-      });
-      void clearDraft(`note:${note.id}:title`);
-      void clearDraft(`note:${note.id}:body`);
-      setSaveState('saved');
-    }, 650);
+  const handleSelectNote = (id: string) => {
+    if (id === selectedNote?.id) return;
+    flushPendingSave();
+    setSelectedNoteId(id);
   };
 
   const handleLocalPdfSelect = (file: File | undefined) => {
@@ -137,7 +234,8 @@ export function NotesPdfView({
     if (!driveFileIdInput.trim()) return;
     setDriveError(null);
     try {
-      const res = await fetchDriveFileBlobUrl(driveFileIdInput.trim(), new Date().toISOString());
+      // Stable cache key (no new Date().toISOString() cache bust!)
+      const res = await fetchDriveFileBlobUrl(driveFileIdInput.trim());
       if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
       setPdfBlobUrl(res.blobUrl);
       setPdfFilename(`Drive PDF (${driveFileIdInput.trim().slice(0, 12)})`);
@@ -148,10 +246,10 @@ export function NotesPdfView({
 
   return (
     <div className="flex h-full min-h-0">
-      {/* Slim left note list — ZERO thick horizontal tab bar */}
+      {/* Desktop slim note list */}
       <aside
-        className="w-[230px] shrink-0 hidden sm:flex flex-col h-full"
-        style={{ borderRight: '1px solid var(--t-line)' }}
+        className="w-[232px] shrink-0 hidden sm:flex flex-col h-full"
+        style={{ borderRight: '1px solid var(--t-line)', backgroundColor: 'var(--t-sidebar)' }}
       >
         <div className="p-3 space-y-2" style={{ borderBottom: '1px solid var(--t-line)' }}>
           <div className="flex items-center justify-between gap-2">
@@ -164,15 +262,19 @@ export function NotesPdfView({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter notes..."
-                className="bg-transparent w-full focus:outline-none"
+                placeholder="Search notes..."
+                className="bg-transparent w-full"
                 style={{ color: 'var(--t-ink-1)' }}
               />
             </div>
             <button
               type="button"
               onClick={async () => {
-                const createdId = await onCreateNote('Untitled note', folderFilter === 'All' ? 'General' : folderFilter);
+                flushPendingSave();
+                const createdId = await onCreateNote(
+                  'Untitled note',
+                  folderFilter === 'All' ? 'General' : folderFilter
+                );
                 if (typeof createdId === 'string') setSelectedNoteId(createdId);
               }}
               className="h-7 w-7 rounded-[6px] flex items-center justify-center cursor-pointer"
@@ -214,20 +316,21 @@ export function NotesPdfView({
                 <button
                   key={note.id}
                   type="button"
-                  onClick={() => setSelectedNoteId(note.id)}
+                  onClick={() => handleSelectNote(note.id)}
                   className="w-full px-2.5 py-2 rounded-[6px] text-left row-hover cursor-pointer"
-                  style={{
-                    backgroundColor: active ? 'var(--t-active)' : 'transparent',
-                  }}
+                  style={{ backgroundColor: active ? 'var(--t-active)' : 'transparent' }}
                 >
                   <div
                     className="text-[13px] truncate"
-                    style={{ color: active ? 'var(--t-ink-1)' : 'var(--t-ink-2)', fontWeight: active ? 500 : 400 }}
+                    style={{
+                      color: active ? 'var(--t-ink-1)' : 'var(--t-ink-2)',
+                      fontWeight: active ? 500 : 400,
+                    }}
                   >
                     {note.title}
                   </div>
-                  <div className="text-[11px] font-mono-num mt-0.5" style={{ color: 'var(--t-ink-3)' }}>
-                    {note.folder} · v{note.version}
+                  <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--t-ink-3)' }}>
+                    {note.folder} · {formatRelativeTime(note.updatedAt)}
                   </div>
                 </button>
               );
@@ -239,21 +342,51 @@ export function NotesPdfView({
           <button
             type="button"
             onClick={onExportJson}
-            className="w-full h-7 px-2 rounded-[6px] flex items-center justify-center gap-1.5 text-xs font-mono-num row-hover cursor-pointer"
+            className="w-full h-7 px-2 rounded-[6px] flex items-center justify-center gap-1.5 text-xs row-hover cursor-pointer"
             style={{ color: 'var(--t-ink-3)' }}
           >
             <Download size={12} strokeWidth={1.5} />
-            <span>Export Obsidian JSON</span>
+            <span>Export for Obsidian</span>
           </button>
         </div>
       </aside>
 
       {/* Craft-inspired centered borderless ~68ch writing sheet */}
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-y-auto subtle-scroll">
-        <div className="px-6 py-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+        <div className="px-4 md:px-6 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--t-ink-3)' }}>
+            {/* Mobile note switcher */}
+            <div className="flex sm:hidden items-center gap-1.5">
+              <select
+                value={selectedNote?.id ?? ''}
+                onChange={(e) => handleSelectNote(e.target.value)}
+                className="h-8 px-2 py-0 leading-none truncate rounded-[6px] text-xs max-w-[168px]"
+                style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+                aria-label="Select note"
+              >
+                {markdownNotes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.title}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={async () => {
+                  flushPendingSave();
+                  const createdId = await onCreateNote('Untitled note', 'General');
+                  if (typeof createdId === 'string') setSelectedNoteId(createdId);
+                }}
+                className="h-7 w-7 rounded-[6px] flex items-center justify-center cursor-pointer"
+                style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                aria-label="New note"
+              >
+                <Plus size={13} strokeWidth={1.75} />
+              </button>
+            </div>
+
             {selectedNote && (
-              <>
+              <div className="hidden sm:flex items-center gap-2">
                 <input
                   type="text"
                   value={draftFolder}
@@ -261,28 +394,62 @@ export function NotesPdfView({
                     setDraftFolder(e.target.value);
                     scheduleAutoSave(selectedNote, draftTitle, e.target.value, draftBody);
                   }}
-                  className="bg-transparent w-24 focus:outline-none"
+                  className="bg-transparent w-24 text-xs"
                   style={{ color: 'var(--t-ink-2)' }}
                   aria-label="Note folder"
                 />
                 <span>·</span>
-                <span>{saveState === 'saving' ? 'Saving...' : `Saved v${selectedNote.version}`}</span>
-              </>
+                <span className="font-mono-num">
+                  {saveState === 'saving' ? 'Saving...' : `Saved ${formatRelativeTime(selectedNote.updatedAt)}`}
+                </span>
+              </div>
             )}
           </div>
 
           <div className="flex items-center gap-1.5">
             {selectedNote && (
-              <button
-                type="button"
-                onClick={() => onDeleteNote(selectedNote)}
-                className="h-7 px-2 rounded-[6px] flex items-center gap-1 text-xs row-hover cursor-pointer"
-                style={{ color: 'var(--t-ink-3)' }}
-                title="Delete note"
-              >
-                <Trash2 size={13} strokeWidth={1.5} />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode((p) => !p)}
+                  className="h-7 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs row-hover cursor-pointer"
+                  style={{
+                    backgroundColor: previewMode ? 'var(--t-active)' : 'var(--t-surface)',
+                    color: previewMode ? 'var(--t-ink-1)' : 'var(--t-ink-2)',
+                  }}
+                >
+                  {previewMode ? <Pencil size={12} strokeWidth={1.5} /> : <Eye size={12} strokeWidth={1.5} />}
+                  <span>{previewMode ? 'Edit' : 'Preview'}</span>
+                </button>
+
+                {confirmDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      flushPendingSave();
+                      onDeleteNote(selectedNote);
+                      setConfirmDelete(false);
+                    }}
+                    className="h-7 px-2.5 rounded-[6px] text-xs font-medium cursor-pointer"
+                    style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+                  >
+                    Confirm delete
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(true)}
+                    className="h-7 px-2 rounded-[6px] flex items-center gap-1 text-xs row-hover cursor-pointer"
+                    style={{ color: 'var(--t-ink-3)' }}
+                    title="Delete note"
+                    aria-label="Delete note"
+                  >
+                    <Trash2 size={13} strokeWidth={1.5} />
+                  </button>
+                )}
+              </>
             )}
+
             <button
               type="button"
               onClick={() => setPdfPaneOpen((o) => !o)}
@@ -293,13 +460,13 @@ export function NotesPdfView({
               }}
             >
               <PanelRight size={13} strokeWidth={1.5} />
-              <span>PDF viewer</span>
+              <span className="hidden sm:inline">PDF viewer</span>
             </button>
           </div>
         </div>
 
         {selectedNote ? (
-          <article className="w-full max-w-[68ch] mx-auto px-6 md:px-10 py-6 space-y-5 flex-1">
+          <article className="w-full max-w-[68ch] mx-auto px-5 md:px-10 py-6 space-y-5 flex-1">
             <input
               type="text"
               value={draftTitle}
@@ -309,24 +476,28 @@ export function NotesPdfView({
                 scheduleAutoSave(selectedNote, e.target.value, draftFolder, draftBody);
               }}
               placeholder="Note title"
-              className="w-full bg-transparent text-[24px] font-medium tracking-[-0.02em] focus:outline-none"
+              className="w-full bg-transparent text-[24px] font-semibold tracking-[-0.02em]"
               style={{ color: 'var(--t-ink-1)' }}
               aria-label="Note title"
             />
 
-            <textarea
-              value={draftBody}
-              onChange={(e) => {
-                setDraftBody(e.target.value);
-                void saveDraftStrict(`note:${selectedNote.id}:body`, e.target.value);
-                scheduleAutoSave(selectedNote, draftTitle, draftFolder, e.target.value);
-              }}
-              placeholder="Start writing in Markdown…"
-              rows={20}
-              className="w-full bg-transparent text-[15px] leading-[1.7] resize-none focus:outline-none"
-              style={{ color: 'var(--t-ink-1)' }}
-              aria-label="Note body"
-            />
+            {previewMode ? (
+              <SafeMarkdownPreview text={draftBody} />
+            ) : (
+              <textarea
+                value={draftBody}
+                onChange={(e) => {
+                  setDraftBody(e.target.value);
+                  void saveDraftStrict(`note:${selectedNote.id}:body`, e.target.value);
+                  scheduleAutoSave(selectedNote, draftTitle, draftFolder, e.target.value);
+                }}
+                placeholder="Start writing in Markdown…"
+                rows={20}
+                className="w-full bg-transparent text-[15px] leading-[1.7] resize-none"
+                style={{ color: 'var(--t-ink-1)' }}
+                aria-label="Note body"
+              />
+            )}
           </article>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
@@ -344,7 +515,7 @@ export function NotesPdfView({
         )}
       </div>
 
-      {/* Optional Slide-Over PDF Viewer Pane (clean dropzone, NO fake white card!) */}
+      {/* Optional Slide-Over PDF Viewer Pane */}
       {pdfPaneOpen && (
         <aside
           className="w-full sm:w-[440px] shrink-0 flex flex-col h-full p-4 space-y-3"
@@ -390,7 +561,7 @@ export function NotesPdfView({
                 value={driveFileIdInput}
                 onChange={(e) => setDriveFileIdInput(e.target.value)}
                 placeholder="Google Drive file ID"
-                className="flex-1 h-7 px-2.5 rounded-[6px] text-xs font-mono-num focus:outline-none"
+                className="flex-1 h-7 px-2.5 rounded-[6px] text-xs font-mono-num"
                 style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
               />
               <button
@@ -425,9 +596,7 @@ export function NotesPdfView({
               <div className="text-xs font-medium" style={{ color: 'var(--t-ink-2)' }}>
                 Drop or select a PDF to read beside your note
               </div>
-              <div className="text-[11px]">
-                Uses native browser PDF rendering via Blob URLs (zero pdf.js overhead).
-              </div>
+              <div className="text-[11px]">Opens directly in your browser&apos;s native PDF viewer.</div>
               <input
                 type="file"
                 accept="application/pdf,.pdf"

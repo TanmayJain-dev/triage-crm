@@ -21,76 +21,95 @@ body,
   color: var(--t-ink-1);
 }
 
-/* Neutral Mesh Charcoal — Default Dark (95% monochrome, 0 decorative gradients, 0 per-row blur) */
+/* Option A — Warm Obsidian + Burnished Brass (WCAG AA >= 4.5:1 on ALL tiers including ink-3!) */
 :root,
 [data-theme="obsidian"] {
-  color-scheme: dark;
-  --t-bg: #0d0e10;
-  --t-sidebar: #111215;
-  --t-elevated: #16171b;
-  --t-surface: rgba(255, 255, 255, 0.04);
-  --t-hover: rgba(255, 255, 255, 0.04);
-  --t-active: rgba(255, 255, 255, 0.07);
-  --t-line: rgba(255, 255, 255, 0.07);
-  --t-line-strong: rgba(255, 255, 255, 0.13);
+  --t-sidebar: #090908;
+  --t-bg: #0f0e0d;
+  --t-elevated: #171614;
+  --t-surface: rgba(245, 239, 230, 0.045);
+  --t-hover: rgba(245, 239, 230, 0.05);
+  --t-active: rgba(245, 239, 230, 0.08);
+  --t-line: rgba(245, 239, 230, 0.08);
+  --t-line-strong: rgba(245, 239, 230, 0.14);
 
-  --t-ink-1: #f2f2ef;
-  --t-ink-2: #a1a19a;
-  --t-ink-3: #6e6e68;
+  --t-ink-1: #f0ece4;
+  --t-ink-2: #b0aba1;
+  --t-ink-3: #928d84;
 
-  /* Monica pure monochrome primary CTA */
-  --t-primary-bg: #f4f4f2;
-  --t-primary-fg: #0d0e10;
+  --t-primary-bg: #f0ece4;
+  --t-primary-fg: #0f0e0d;
 
-  /* Surgical accent ONLY for: (1) Today indicator line, (2) Attention count, (3) Milestone diamond */
-  --t-accent: #d4af6a;
-  --t-ok: #48b884;
-  --t-warn: #d49452;
-  --t-danger: #d96b6b;
+  /* Surgical Burnished Brass: Today line, Attention dot, milestone diamond, :focus-visible ring */
+  --t-accent: #dbb26b;
+  --t-ok: #52c08c;
+  --t-warn: #dfa056;
+  --t-danger: #e27a74;
+  --t-danger-fg: #0f0e0d;
 
-  /* Quiet muted bucket dots */
-  --t-dot-acad: #c9b896;
-  --t-dot-eng: #8fa3b3;
-  --t-dot-career: #78a890;
-  --t-dot-notice: #a89578;
+  /* Quiet semantic dots & status hues */
+  --t-dot-acad: #dbb26b;
+  --t-dot-eng: #8fa6ba;
+  --t-dot-career: #68b590;
+  --t-dot-notice: #b89b72;
+  --t-status-active: #8fa6ba;
 
-  --t-overlay: rgba(0, 0, 0, 0.54);
-  --t-shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.42);
-  --t-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.62);
+  --t-overlay: rgba(0, 0, 0, 0.58);
+  --t-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --t-shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --t-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.66), inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
-/* Things 3 / Craft Paper — Clean Warm Daylight */
+/* Warm Paper (Light — WCAG AA >= 4.5:1 on ALL tiers) */
 [data-theme="paper"] {
-  color-scheme: light;
-  --t-bg: #faf9f7;
-  --t-sidebar: #f3f2ee;
+  --t-sidebar: #f2efe9;
+  --t-bg: #faf8f4;
   --t-elevated: #ffffff;
-  --t-surface: rgba(0, 0, 0, 0.03);
-  --t-hover: rgba(0, 0, 0, 0.035);
-  --t-active: rgba(0, 0, 0, 0.06);
-  --t-line: rgba(0, 0, 0, 0.08);
-  --t-line-strong: rgba(0, 0, 0, 0.14);
+  --t-surface: rgba(24, 24, 22, 0.035);
+  --t-hover: rgba(24, 24, 22, 0.04);
+  --t-active: rgba(24, 24, 22, 0.07);
+  --t-line: rgba(24, 24, 22, 0.08);
+  --t-line-strong: rgba(24, 24, 22, 0.14);
 
   --t-ink-1: #181816;
-  --t-ink-2: #5c5c56;
-  --t-ink-3: #85857d;
+  --t-ink-2: #54524c;
+  --t-ink-3: #646159;
 
-  --t-primary-bg: #141413;
-  --t-primary-fg: #ffffff;
+  --t-primary-bg: #181816;
+  --t-primary-fg: #faf8f4;
 
-  --t-accent: #8a611c;
+  --t-accent: #825812;
   --t-ok: #1b734a;
   --t-warn: #9c5b14;
-  --t-danger: #b53838;
+  --t-danger: #b03632;
+  --t-danger-fg: #ffffff;
 
-  --t-dot-acad: #8a611c;
-  --t-dot-eng: #46657c;
-  --t-dot-career: #2b6f4e;
-  --t-dot-notice: #8c6b3f;
+  --t-dot-acad: #825812;
+  --t-dot-eng: #43647d;
+  --t-dot-career: #266b49;
+  --t-dot-notice: #876639;
+  --t-status-active: #43647d;
 
-  --t-overlay: rgba(15, 15, 14, 0.28);
-  --t-shadow-drawer: -12px 0 32px rgba(0, 0, 0, 0.09);
-  --t-shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.18);
+  --t-overlay: rgba(24, 24, 22, 0.28);
+  --t-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --t-shadow-drawer: -12px 0 32px rgba(24, 24, 22, 0.10);
+  --t-shadow-modal: 0 20px 56px rgba(24, 24, 22, 0.16);
+}
+
+/* Global accessible keyboard focus ring & tactile press */
+:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: 2px;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button:active:not(:disabled) {
+    transform: none;
+  }
 }
 
 .font-mono-num {
@@ -113,6 +132,10 @@ body,
   background-color: var(--t-hover);
 }
 
+.specular-top {
+  box-shadow: var(--t-specular-top);
+}
+
 .keycap {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -123,7 +146,12 @@ body,
   color: var(--t-ink-3);
 }
 
-/* Slim custom scrollbars everywhere (including horizontal strips) */
+/* Tint tldraw canvas surface to match Warm Obsidian / Paper (watermark untouched!) */
+.triage-canvas-host .tl-background {
+  background-color: var(--t-bg);
+}
+
+/* Slim custom scrollbars everywhere */
 .subtle-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--t-line-strong) transparent;

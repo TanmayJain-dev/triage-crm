@@ -273,4 +273,76 @@ describe('delta-sync engine (optimistic version + monotonic seq + conflict cards
       'CONFLICT_ALREADY_RESOLVED'
     );
   });
+
+  it('rejects javascript: URLs and oversized bodyMd via server-side Zod validation in pushOps', async () => {
+    const store = new InMemorySyncStore();
+
+    const jsUrlRes = await pushOps(store, {
+      deviceId: 'laptop',
+      ops: [
+        {
+          opId: id(901),
+          entityType: 'project',
+          entityId: id(951),
+          action: 'upsert',
+          baseVersion: 0,
+          patch: {
+            slug: 'evil-proj',
+            name: 'Evil Project',
+            domain: 'engineering',
+            repoUrl: 'javascript:alert(1)',
+            status: 'active',
+          },
+          createdAt: '2026-12-29T10:00:00.000Z',
+        },
+      ],
+    });
+    expect(jsUrlRes.results[0]?.status).toBe('rejected');
+    expect(jsUrlRes.highWaterSeq).toBe(0);
+
+    const oversizedRes = await pushOps(store, {
+      deviceId: 'laptop',
+      ops: [
+        {
+          opId: id(902),
+          entityType: 'item',
+          entityId: id(952),
+          action: 'upsert',
+          baseVersion: 0,
+          patch: {
+            bucket: 'academic',
+            kind: 'task',
+            status: 'todo',
+            title: 'Too huge',
+            bodyMd: 'x'.repeat(100_050),
+          },
+          createdAt: '2026-12-29T10:01:00.000Z',
+        },
+      ],
+    });
+    expect(oversizedRes.results[0]?.status).toBe('rejected');
+    expect(oversizedRes.highWaterSeq).toBe(0);
+
+    const spoofConflictRes = await pushOps(store, {
+      deviceId: 'laptop',
+      ops: [
+        {
+          opId: id(903),
+          entityType: 'item',
+          entityId: id(953),
+          action: 'upsert',
+          baseVersion: 0,
+          patch: {
+            bucket: 'notice',
+            kind: 'conflict_review',
+            status: 'inbox',
+            title: 'Spoofed conflict',
+          },
+          createdAt: '2026-12-29T10:02:00.000Z',
+        },
+      ],
+    });
+    expect(spoofConflictRes.results[0]?.status).toBe('rejected');
+    expect(spoofConflictRes.highWaterSeq).toBe(0);
+  });
 });

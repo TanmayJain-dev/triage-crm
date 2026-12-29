@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
+import type { Client } from 'pg';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import {
   generateAuthenticationOptions,
@@ -24,10 +25,24 @@ import {
   sha256Hex,
 } from './crypto.ts';
 
+export type AppVariables = {
+  pgClient?: Client;
+  authSession?: AuthSession;
+};
+
+export type AppHonoEnv = {
+  Bindings: Env;
+  Variables: AppVariables;
+};
+
 const SESSION_COOKIE = 'triage_session';
 const CHALLENGE_COOKIE = 'triage_webauthn_challenge';
-const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days persistent cookie
+const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
 const OWNER_USER_ID = new TextEncoder().encode('tanmay-owner-v1');
+const MAX_ACTIVE_SESSIONS = 10;
+const RATE_WINDOW_MS = 15 * 60 * 1000;
+const RATE_LOCK_MS = 15 * 60 * 1000;
+const MAX_IP_FAILURES = 5;
 
 export interface AuthSession {
   tokenHash: string;
@@ -35,97 +50,202 @@ export interface AuthSession {
   expiresAt: string;
 }
 
-export async function getActiveSession(c: Context<{ Bindings: Env }>): Promise<AuthSession | null> {
-  const token = getCookie(c, SESSION_COOKIE);
-  if (!token) return null;
+/**
+ * Reuse the request-scoped pg.Client created by `requireAuth` when available,
+ * otherwise open and cleanly close a per-request client.
+ */
+export async function withRequestPgClient<T>(
+  c: Context<AppHonoEnv>,
+  fn: (client: Client) => Promise<T>
+): Promise<T> {
+  const existing = c.get('pgClient');
+  if (existing) {
+    return fn(existing);
+  }
+  return withPgClient(c.env, fn);
+}
 
+async function lookupActiveSessionWithClient(
+  client: Client,
+  token: string
+): Promise<AuthSession | null> {
   const tokenHash = await sha256Hex(token);
-  return withPgClient(c.env, async (client) => {
-    const res = await client.query<{
-      token_hash: string;
-      device_label: string;
-      expires_at: Date | string;
-    }>(
-      `SELECT token_hash, device_label, expires_at
-       FROM sessions
-       WHERE token_hash = $1 AND expires_at > now()`,
-      [tokenHash]
-    );
-    const row = res.rows[0];
-    if (!row) return null;
+  const res = await client.query<{
+    token_hash: string;
+    device_label: string;
+    expires_at: Date | string;
+    last_used_at: Date | string | null;
+  }>(
+    `SELECT token_hash, device_label, expires_at, last_used_at
+     FROM sessions
+     WHERE token_hash = $1 AND expires_at > now()`,
+    [tokenHash]
+  );
+  const row = res.rows[0];
+  if (!row) return null;
 
+  // Throttle session touch to once per hour to save Neon compute writes
+  const lastUsedMs = row.last_used_at ? new Date(row.last_used_at).getTime() : 0;
+  if (Date.now() - lastUsedMs > 60 * 60 * 1000) {
     await client.query('UPDATE sessions SET last_used_at = now() WHERE token_hash = $1', [
       tokenHash,
     ]);
-    return {
-      tokenHash: row.token_hash,
-      deviceLabel: row.device_label,
-      expiresAt:
-        row.expires_at instanceof Date ? row.expires_at.toISOString() : String(row.expires_at),
-    };
-  });
+  }
+
+  return {
+    tokenHash: row.token_hash,
+    deviceLabel: row.device_label,
+    expiresAt:
+      row.expires_at instanceof Date ? row.expires_at.toISOString() : String(row.expires_at),
+  };
+}
+
+export async function getActiveSession(c: Context<AppHonoEnv>): Promise<AuthSession | null> {
+  const token = getCookie(c, SESSION_COOKIE);
+  if (!token) return null;
+  return withRequestPgClient(c, (client) => lookupActiveSessionWithClient(client, token));
 }
 
 /**
- * Auth guard middleware. Returns HTTP 401 without ever instructing the client to wipe its local outbox.
+ * Auth guard middleware. Opens ONE pg.Client, validates session, attaches it to context
+ * so downstream sync/AI handlers reuse the same connection, and guarantees `client.end()`.
  */
 export async function requireAuth(
-  c: Context<{ Bindings: Env }>,
+  c: Context<AppHonoEnv>,
   next: Next
 ): Promise<Response | void> {
   if (!c.env.HYPERDRIVE && !c.env.DATABASE_URL) {
     return c.json({ error: 'DATABASE_UNCONFIGURED' }, 503);
   }
-  const session = await getActiveSession(c);
-  if (!session) {
+  const token = getCookie(c, SESSION_COOKIE);
+  if (!token) {
     return c.json({ error: 'UNAUTHENTICATED', preserveOutbox: true }, 401);
   }
-  await next();
+
+  return withPgClient(c.env, async (client) => {
+    const session = await lookupActiveSessionWithClient(client, token);
+    if (!session) {
+      return c.json({ error: 'UNAUTHENTICATED', preserveOutbox: true }, 401);
+    }
+    c.set('pgClient', client);
+    c.set('authSession', session);
+    await next();
+  });
 }
 
-const MAX_ACTIVE_SESSIONS = 10;
-const RATE_WINDOW_MS = 15 * 60 * 1000;
-const RATE_LOCK_MS = 15 * 60 * 1000;
-const MAX_IP_FAILURES = 5;
-const MAX_GLOBAL_FAILURES = 20;
+function getClientIpBucket(c: Context<AppHonoEnv>, prefix: string): string {
+  const ip =
+    c.req.header('CF-Connecting-IP') ??
+    c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ??
+    'local';
+  return `${prefix}:${ip.slice(0, 64)}`;
+}
 
-async function issueSessionCookie(
-  c: Context<{ Bindings: Env }>,
-  deviceLabel: string
+async function checkIpRateLimit(
+  client: Client,
+  bucketKey: string
+): Promise<{ locked: boolean; retryAfterSec: number }> {
+  const res = await client.query<{ locked_until: Date | string | null }>(
+    'SELECT locked_until FROM auth_rate_limits WHERE bucket_key = $1',
+    [bucketKey]
+  );
+  const lockedUntil = res.rows[0]?.locked_until;
+  if (!lockedUntil) return { locked: false, retryAfterSec: 0 };
+  const lockedMs =
+    lockedUntil instanceof Date ? lockedUntil.getTime() : new Date(lockedUntil).getTime();
+  if (lockedMs > Date.now()) {
+    return {
+      locked: true,
+      retryAfterSec: Math.max(1, Math.ceil((lockedMs - Date.now()) / 1000)),
+    };
+  }
+  return { locked: false, retryAfterSec: 0 };
+}
+
+async function recordRateFailure(
+  client: Client,
+  bucketKey: string,
+  lockLimit: number | null
+): Promise<number> {
+  const res = await client.query<{ failures: number }>(
+    `INSERT INTO auth_rate_limits (bucket_key, failures, window_start, locked_until)
+     VALUES ($1, 1, now(), NULL)
+     ON CONFLICT (bucket_key) DO UPDATE SET
+       failures = CASE
+         WHEN auth_rate_limits.window_start < now() - ($2 * interval '1 millisecond') THEN 1
+         ELSE auth_rate_limits.failures + 1
+       END,
+       window_start = CASE
+         WHEN auth_rate_limits.window_start < now() - ($2 * interval '1 millisecond') THEN now()
+         ELSE auth_rate_limits.window_start
+       END,
+       locked_until = CASE
+         WHEN $3::int IS NOT NULL AND (
+           CASE
+             WHEN auth_rate_limits.window_start < now() - ($2 * interval '1 millisecond') THEN 1
+             ELSE auth_rate_limits.failures + 1
+           END
+         ) >= $3::int THEN now() + ($4 * interval '1 millisecond')
+         ELSE NULL
+       END
+     RETURNING failures`,
+    [bucketKey, RATE_WINDOW_MS, lockLimit, RATE_LOCK_MS]
+  );
+  return Number(res.rows[0]?.failures ?? 1);
+}
+
+async function insertCappedSession(
+  client: Client,
+  tokenHash: string,
+  deviceLabel: string,
+  expiresAt: string
 ): Promise<void> {
-  const rawToken = generateSessionToken();
-  const tokenHash = await sha256Hex(rawToken);
-  const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
+  await client.query(
+    `INSERT INTO sessions (token_hash, device_label, expires_at, last_used_at)
+     VALUES ($1, $2, $3, now())`,
+    [tokenHash, deviceLabel.slice(0, 80), expiresAt]
+  );
+  await client.query(
+    `DELETE FROM sessions
+     WHERE token_hash IN (
+       SELECT token_hash FROM sessions
+       ORDER BY last_used_at DESC
+       OFFSET $1
+     )`,
+    [MAX_ACTIVE_SESSIONS]
+  );
+}
 
-  await withPgClient(c.env, async (client) => {
-    await client.query(
-      `INSERT INTO sessions (token_hash, device_label, expires_at, last_used_at)
-       VALUES ($1, $2, $3, now())`,
-      [tokenHash, deviceLabel.slice(0, 80), expiresAt]
-    );
-    // Keep at most MAX_ACTIVE_SESSIONS newest sessions to prevent unbounded session accumulation
-    await client.query(
-      `DELETE FROM sessions
-       WHERE token_hash IN (
-         SELECT token_hash FROM sessions
-         ORDER BY last_used_at DESC
-         OFFSET $1
-       )`,
-      [MAX_ACTIVE_SESSIONS]
-    );
-  });
-
-  const isSecure = c.env.APP_ENV !== 'development';
+function setSessionCookie(c: Context<AppHonoEnv>, rawToken: string): void {
   setCookie(c, SESSION_COOKIE, rawToken, {
     httpOnly: true,
-    secure: isSecure,
+    secure: c.env.APP_ENV !== 'development',
     sameSite: 'Lax',
     path: '/',
     maxAge: SESSION_MAX_AGE_SECONDS,
   });
 }
 
-export const authRoutes = new Hono<{ Bindings: Env }>();
+async function issueSessionCookie(
+  c: Context<AppHonoEnv>,
+  deviceLabel: string,
+  existingClient?: Client
+): Promise<void> {
+  const rawToken = generateSessionToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
+
+  if (existingClient) {
+    await insertCappedSession(existingClient, tokenHash, deviceLabel, expiresAt);
+  } else {
+    await withPgClient(c.env, (client) =>
+      insertCappedSession(client, tokenHash, deviceLabel, expiresAt)
+    );
+  }
+  setSessionCookie(c, rawToken);
+}
+
+export const authRoutes = new Hono<AppHonoEnv>();
 
 authRoutes.get('/me', async (c) => {
   if (!c.env.HYPERDRIVE && !c.env.DATABASE_URL) {
@@ -144,33 +264,8 @@ authRoutes.get('/me', async (c) => {
     );
     const pkCount = Number(countRes.rows[0]?.count ?? 0);
     if (!token) return { session: null, passkeyCount: pkCount };
-
-    const tokenHash = await sha256Hex(token);
-    const res = await client.query<{
-      token_hash: string;
-      device_label: string;
-      expires_at: Date | string;
-    }>(
-      `SELECT token_hash, device_label, expires_at
-       FROM sessions
-       WHERE token_hash = $1 AND expires_at > now()`,
-      [tokenHash]
-    );
-    const row = res.rows[0];
-    if (!row) return { session: null, passkeyCount: pkCount };
-
-    await client.query('UPDATE sessions SET last_used_at = now() WHERE token_hash = $1', [
-      tokenHash,
-    ]);
-    return {
-      session: {
-        tokenHash: row.token_hash,
-        deviceLabel: row.device_label,
-        expiresAt:
-          row.expires_at instanceof Date ? row.expires_at.toISOString() : String(row.expires_at),
-      },
-      passkeyCount: pkCount,
-    };
+    const activeSession = await lookupActiveSessionWithClient(client, token);
+    return { session: activeSession, passkeyCount: pkCount };
   });
 
   if (!session) {
@@ -196,75 +291,139 @@ authRoutes.get('/me', async (c) => {
 });
 
 /**
- * Step 1: Begin passkey registration.
- * Permanently closed once >=1 passkey exists UNLESS the caller is authenticated
- * OR presents a valid unused recovery code.
+ * Simple single-user password sign-in (`OWNER_PASSWORD` secret).
+ * Uses ONE single `withPgClient` transaction for rate-limit check + failure/clear + session issue.
+ * Per-IP lockout (`5` failures / `15m`), NO hard global lockout (prevents rotating-IP self-DoS;
+ * uses progressive delay on high global failures instead).
  */
+authRoutes.post('/login/password', async (c) => {
+  const expected = c.env.OWNER_PASSWORD ?? '';
+  if (!expected) {
+    return c.json({ error: 'PASSWORD_LOGIN_DISABLED' }, 403);
+  }
+
+  const body = (await c.req.json().catch(() => null)) as {
+    password?: string;
+    deviceLabel?: string;
+  } | null;
+  if (!body || typeof body.password !== 'string') {
+    return c.json({ error: 'INVALID_PAYLOAD' }, 400);
+  }
+
+  const submitted = body.password;
+  const ipBucket = getClientIpBucket(c, 'pw:ip');
+  const globalBucket = 'pw:global';
+
+  const outcome = await withPgClient(c.env, async (client) => {
+    const ipLimit = await checkIpRateLimit(client, ipBucket);
+    if (ipLimit.locked) {
+      return { status: 'rate_limited' as const, retryAfterSec: ipLimit.retryAfterSec };
+    }
+
+    const match =
+      submitted.length > 0 &&
+      submitted.length <= 512 &&
+      (await constantTimeEqual(submitted, expected));
+
+    if (!match) {
+      await recordRateFailure(client, ipBucket, MAX_IP_FAILURES);
+      // Track global failures WITHOUT setting locked_until (no self-DoS)
+      const globalFailures = await recordRateFailure(client, globalBucket, null);
+      return { status: 'invalid' as const, globalFailures };
+    }
+
+    await client.query('DELETE FROM auth_rate_limits WHERE bucket_key = $1', [ipBucket]);
+    const rawToken = generateSessionToken();
+    const tokenHash = await sha256Hex(rawToken);
+    const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
+    await insertCappedSession(
+      client,
+      tokenHash,
+      (body.deviceLabel ?? 'Password login').slice(0, 80),
+      expiresAt
+    );
+    return { status: 'ok' as const, rawToken };
+  });
+
+  if (outcome.status === 'rate_limited') {
+    c.header('Retry-After', String(outcome.retryAfterSec));
+    return c.json({ error: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSec }, 429);
+  }
+
+  if (outcome.status === 'invalid') {
+    const progressiveDelayMs = Math.min(2000, 400 + Math.max(0, outcome.globalFailures - 5) * 80);
+    await new Promise((resolve) => setTimeout(resolve, progressiveDelayMs));
+    return c.json({ error: 'INVALID_PASSWORD' }, 401);
+  }
+
+  setSessionCookie(c, outcome.rawToken);
+  return c.json({
+    authenticated: true,
+    weakPasswordWarning: expected.length < 12,
+  });
+});
+
 authRoutes.post('/register/options', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as {
+  const body = (await c.req.json().catch(() => null)) as {
     recoveryCode?: string;
     bootstrapSecret?: string;
     label?: string;
-  };
+  } | null;
   const providedBootstrap =
-    c.req.header('X-Bootstrap-Secret') ?? body.bootstrapSecret ?? '';
+    c.req.header('X-Bootstrap-Secret') ?? body?.bootstrapSecret ?? '';
+  const ipBucket = getClientIpBucket(c, 'reg:ip');
 
-  const { passkeyCount, existingIds, recoveryValid } = await withPgClient(
-    c.env,
-    async (client) => {
-      const pkRes = await client.query<{ credential_id: string }>(
-        'SELECT credential_id FROM passkeys'
+  const check = await withPgClient(c.env, async (client) => {
+    const rate = await checkIpRateLimit(client, ipBucket);
+    if (rate.locked) return { locked: true as const, retryAfterSec: rate.retryAfterSec };
+
+    const pkRes = await client.query<{ credential_id: string }>(
+      'SELECT credential_id FROM passkeys'
+    );
+    let validRecovery = false;
+    if (body?.recoveryCode) {
+      const hash = await sha256Hex(normalizeRecoveryCode(body.recoveryCode));
+      const rc = await client.query<{ code_hash: string }>(
+        'SELECT code_hash FROM recovery_codes WHERE code_hash = $1 AND used_at IS NULL',
+        [hash]
       );
-      let validRecovery = false;
-      if (body.recoveryCode) {
-        const hash = await sha256Hex(normalizeRecoveryCode(body.recoveryCode));
-        const rc = await client.query<{ code_hash: string }>(
-          'SELECT code_hash FROM recovery_codes WHERE code_hash = $1 AND used_at IS NULL',
-          [hash]
-        );
-        validRecovery = rc.rows.length === 1;
-      }
-      return {
-        passkeyCount: pkRes.rows.length,
-        existingIds: pkRes.rows.map((r) => r.credential_id),
-        recoveryValid: validRecovery,
-      };
+      validRecovery = rc.rows.length === 1;
     }
-  );
+    const token = getCookie(c, SESSION_COOKIE);
+    const activeSession = token ? await lookupActiveSessionWithClient(client, token) : null;
+    return {
+      locked: false as const,
+      passkeyCount: pkRes.rows.length,
+      existingIds: pkRes.rows.map((r) => r.credential_id),
+      recoveryValid: validRecovery,
+      activeSession,
+    };
+  });
 
-  if (passkeyCount === 0) {
-    // CRITICAL FIX: First-owner passkey enrollment requires deployment-specific BOOTSTRAP_SECRET
+  if (check.locked) {
+    c.header('Retry-After', String(check.retryAfterSec));
+    return c.json({ error: 'RATE_LIMITED', retryAfterSeconds: check.retryAfterSec }, 429);
+  }
+
+  if (check.passkeyCount === 0) {
     const expectedBootstrap = c.env.BOOTSTRAP_SECRET ?? '';
     if (!expectedBootstrap || !(await constantTimeEqual(providedBootstrap, expectedBootstrap))) {
-      return c.json(
-        {
-          error: 'BOOTSTRAP_SECRET_REQUIRED',
-          message: 'Initial passkey enrollment requires the deployment BOOTSTRAP_SECRET.',
-        },
-        403
-      );
+      await withPgClient(c.env, (client) => recordRateFailure(client, ipBucket, MAX_IP_FAILURES));
+      return c.json({ error: 'BOOTSTRAP_SECRET_REQUIRED' }, 403);
     }
-  } else {
-    const session = await getActiveSession(c);
-    if (!session && !recoveryValid) {
-      return c.json(
-        {
-          error: 'REGISTRATION_CLOSED',
-          message: 'Single-user registration is permanently closed. Sign in or provide a recovery code.',
-        },
-        403
-      );
-    }
+  } else if (!check.activeSession && !check.recoveryValid) {
+    await withPgClient(c.env, (client) => recordRateFailure(client, ipBucket, MAX_IP_FAILURES));
+    return c.json({ error: 'REGISTRATION_CLOSED' }, 403);
   }
 
   const options = await generateRegistrationOptions({
-    rpName: c.env.RP_NAME || 'Triage CRM',
+    rpName: c.env.RP_NAME || 'Triage',
     rpID: c.env.RP_ID || 'localhost',
     userID: OWNER_USER_ID,
     userName: 'tanmay@triage.local',
     userDisplayName: 'Tanmay Jain',
     attestationType: 'none',
-    excludeCredentials: existingIds.map((id) => ({ id })),
+    excludeCredentials: check.existingIds.map((id) => ({ id })),
     authenticatorSelection: {
       residentKey: 'preferred',
       userVerification: 'preferred',
@@ -282,26 +441,24 @@ authRoutes.post('/register/options', async (c) => {
   return c.json(options);
 });
 
-/**
- * Step 2: Verify passkey registration, store credential, generate 8 x 128-bit recovery codes
- * on first enrollment, and close open registration permanently.
- */
 authRoutes.post('/register/verify', async (c) => {
   const expectedChallenge = getCookie(c, CHALLENGE_COOKIE);
   if (!expectedChallenge) {
     return c.json({ error: 'CHALLENGE_EXPIRED' }, 400);
   }
 
-  const body = (await c.req.json()) as {
-    response: RegistrationResponseJSON;
+  const body = (await c.req.json().catch(() => null)) as {
+    response?: RegistrationResponseJSON;
     label?: string;
     recoveryCode?: string;
     bootstrapSecret?: string;
-  };
+  } | null;
+  if (!body?.response) {
+    return c.json({ error: 'INVALID_PAYLOAD' }, 400);
+  }
+
   const providedBootstrap =
     c.req.header('X-Bootstrap-Secret') ?? body.bootstrapSecret ?? '';
-
-  const session = await getActiveSession(c);
 
   const verification = await verifyRegistrationResponse({
     response: body.response,
@@ -315,18 +472,14 @@ authRoutes.post('/register/verify', async (c) => {
   }
 
   const { credential, credentialDeviceType, credentialBackedUp } = verification.registrationInfo;
-
   let issuedRecoveryCodes: string[] | undefined;
 
   const outcome = await withPgClient(c.env, async (client) => {
+    const token = getCookie(c, SESSION_COOKIE);
+    const session = token ? await lookupActiveSessionWithClient(client, token) : null;
+
     await client.query('BEGIN');
     try {
-      // Serialize concurrent first-enrollment attempts on the singleton sync_meta row
-      await client.query(
-        'INSERT INTO sync_meta (id, last_seq, gc_watermark) VALUES (1, 0, 0) ON CONFLICT (id) DO NOTHING'
-      );
-      await client.query('SELECT last_seq FROM sync_meta WHERE id = 1 FOR UPDATE');
-
       const countRes = await client.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM passkeys'
       );
@@ -368,7 +521,6 @@ authRoutes.post('/register/verify', async (c) => {
         ]
       );
 
-      // On first enrollment, issue 8 x 128-bit single-use SHA-256 recovery codes
       if (existingCount === 0) {
         issuedRecoveryCodes = generateRecoveryCodes(8);
         for (const code of issuedRecoveryCodes) {
@@ -378,6 +530,7 @@ authRoutes.post('/register/verify', async (c) => {
       }
 
       await client.query('COMMIT');
+      await issueSessionCookie(c, body.label ?? 'Registered device', client);
       return { ok: true as const };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
@@ -391,130 +544,35 @@ authRoutes.post('/register/verify', async (c) => {
     return c.json({ error: outcome.error }, outcome.status);
   }
 
-  await issueSessionCookie(c, body.label ?? 'Registered device');
   return c.json({
     verified: true,
     recoveryCodes: issuedRecoveryCodes,
   });
 });
 
-authRoutes.post('/login/password', async (c) => {
-  const expected = c.env.OWNER_PASSWORD ?? '';
-  if (!expected) {
-    return c.json({ error: 'PASSWORD_LOGIN_DISABLED' }, 503);
-  }
-
-  const rawIp = c.req.header('CF-Connecting-IP') ?? 'unknown';
-  const ipHash = (await sha256Hex(`triage-rl:${rawIp}`)).slice(0, 32);
-  const ipBucket = `pw:ip:${ipHash}`;
-  const globalBucket = 'pw:global';
-
-  const body = (await c.req.json().catch(() => ({}))) as {
-    password?: string;
-    deviceLabel?: string;
-  };
-  const submitted = typeof body.password === 'string' ? body.password : '';
-  const nowMs = Date.now();
-
-  // Persistent cross-isolate rate-limit check in Postgres
-  const lockCheck = await withPgClient(c.env, async (client) => {
-    const res = await client.query<{
-      bucket_key: string;
-      locked_until: Date | string | null;
-    }>(
-      'SELECT bucket_key, locked_until FROM auth_rate_limits WHERE bucket_key = ANY($1::text[])',
-      [[ipBucket, globalBucket]]
-    );
-    let maxLockedMs = 0;
-    for (const row of res.rows) {
-      if (!row.locked_until) continue;
-      const lockedMs =
-        row.locked_until instanceof Date
-          ? row.locked_until.getTime()
-          : new Date(row.locked_until).getTime();
-      if (lockedMs > maxLockedMs) maxLockedMs = lockedMs;
-    }
-    return maxLockedMs;
-  });
-
-  if (lockCheck > nowMs) {
-    const retryAfterSec = Math.max(1, Math.ceil((lockCheck - nowMs) / 1000));
-    c.header('Retry-After', String(retryAfterSec));
-    return c.json(
-      { error: 'RATE_LIMITED', retryAfterSeconds: retryAfterSec },
-      429
-    );
-  }
-
-  const match =
-    submitted.length > 0 &&
-    submitted.length <= 512 &&
-    (await constantTimeEqual(submitted, expected));
-
-  if (!match) {
-    const recordFailure = async (bucket: string, limit: number) => {
-      await withPgClient(c.env, async (client) => {
-        await client.query(
-          `INSERT INTO auth_rate_limits (bucket_key, failures, window_start, locked_until)
-           VALUES ($1, 1, now(), NULL)
-           ON CONFLICT (bucket_key) DO UPDATE SET
-             failures = CASE
-               WHEN auth_rate_limits.window_start < now() - ($2 * interval '1 millisecond') THEN 1
-               ELSE auth_rate_limits.failures + 1
-             END,
-             window_start = CASE
-               WHEN auth_rate_limits.window_start < now() - ($2 * interval '1 millisecond') THEN now()
-               ELSE auth_rate_limits.window_start
-             END,
-             locked_until = CASE
-               WHEN (
-                 CASE
-                   WHEN auth_rate_limits.window_start < now() - ($2 * interval '1 millisecond') THEN 1
-                   ELSE auth_rate_limits.failures + 1
-                 END
-               ) >= $3 THEN now() + ($4 * interval '1 millisecond')
-               ELSE NULL
-             END`,
-          [bucket, RATE_WINDOW_MS, limit, RATE_LOCK_MS]
-        );
-      });
-    };
-    await Promise.all([
-      recordFailure(ipBucket, MAX_IP_FAILURES),
-      recordFailure(globalBucket, MAX_GLOBAL_FAILURES),
-    ]);
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    return c.json({ error: 'INVALID_PASSWORD' }, 401);
-  }
-
-  // Clear IP failure counter on valid password
-  await withPgClient(c.env, async (client) => {
-    await client.query('DELETE FROM auth_rate_limits WHERE bucket_key = $1', [ipBucket]);
-  });
-
-  await issueSessionCookie(c, (body.deviceLabel ?? 'Password login').slice(0, 80));
-  return c.json({
-    authenticated: true,
-    weakPasswordWarning: expected.length < 12,
-  });
-});
-
 authRoutes.post('/login/options', async (c) => {
-  const credentials = await withPgClient(c.env, async (client) => {
-    const res = await client.query<{ credential_id: string; transports: string[] }>(
+  const ipBucket = getClientIpBucket(c, 'pk:ip');
+  const res = await withPgClient(c.env, async (client) => {
+    const rate = await checkIpRateLimit(client, ipBucket);
+    if (rate.locked) return { locked: true as const, retryAfterSec: rate.retryAfterSec };
+    const pk = await client.query<{ credential_id: string; transports: string[] }>(
       'SELECT credential_id, transports FROM passkeys'
     );
-    return res.rows;
+    return { locked: false as const, credentials: pk.rows };
   });
 
-  if (credentials.length === 0) {
+  if (res.locked) {
+    c.header('Retry-After', String(res.retryAfterSec));
+    return c.json({ error: 'RATE_LIMITED', retryAfterSeconds: res.retryAfterSec }, 429);
+  }
+  if (res.credentials.length === 0) {
     return c.json({ error: 'NO_PASSKEY_ENROLLED' }, 404);
   }
 
   const options = await generateAuthenticationOptions({
     rpID: c.env.RP_ID || 'localhost',
     userVerification: 'preferred',
-    allowCredentials: credentials.map((cred) => ({
+    allowCredentials: res.credentials.map((cred) => ({
       id: cred.credential_id,
       transports: (cred.transports ?? []) as AuthenticatorTransportFuture[],
     })),
@@ -537,12 +595,19 @@ authRoutes.post('/login/verify', async (c) => {
     return c.json({ error: 'CHALLENGE_EXPIRED' }, 400);
   }
 
-  const body = (await c.req.json()) as {
-    response: AuthenticationResponseJSON;
+  const body = (await c.req.json().catch(() => null)) as {
+    response?: AuthenticationResponseJSON;
     deviceLabel?: string;
-  };
+  } | null;
+  if (!body?.response?.id) {
+    return c.json({ error: 'INVALID_PAYLOAD' }, 400);
+  }
 
-  const passkey = await withPgClient(c.env, async (client) => {
+  const ipBucket = getClientIpBucket(c, 'pk:ip');
+  const outcome = await withPgClient(c.env, async (client) => {
+    const rate = await checkIpRateLimit(client, ipBucket);
+    if (rate.locked) return { status: 'rate_limited' as const, retryAfterSec: rate.retryAfterSec };
+
     const res = await client.query<{
       credential_id: string;
       public_key: string;
@@ -551,66 +616,77 @@ authRoutes.post('/login/verify', async (c) => {
       label: string;
     }>(
       'SELECT credential_id, public_key, counter, transports, label FROM passkeys WHERE credential_id = $1',
-      [body.response.id]
+      [body.response!.id]
     );
-    return res.rows[0] ?? null;
-  });
+    const passkey = res.rows[0];
+    if (!passkey) {
+      await recordRateFailure(client, ipBucket, MAX_IP_FAILURES);
+      return { status: 'unknown' as const };
+    }
 
-  if (!passkey) {
-    return c.json({ error: 'UNKNOWN_CREDENTIAL' }, 401);
-  }
+    const verification = await verifyAuthenticationResponse({
+      response: body.response!,
+      expectedChallenge,
+      expectedOrigin: c.env.EXPECTED_ORIGIN || 'http://localhost:5173',
+      expectedRPID: c.env.RP_ID || 'localhost',
+      credential: {
+        id: passkey.credential_id,
+        publicKey: base64ToBytes(passkey.public_key),
+        counter: Number(passkey.counter),
+        transports: (passkey.transports ?? []) as AuthenticatorTransportFuture[],
+      },
+    });
 
-  const verification = await verifyAuthenticationResponse({
-    response: body.response,
-    expectedChallenge,
-    expectedOrigin: c.env.EXPECTED_ORIGIN || 'http://localhost:5173',
-    expectedRPID: c.env.RP_ID || 'localhost',
-    credential: {
-      id: passkey.credential_id,
-      publicKey: base64ToBytes(passkey.public_key),
-      counter: Number(passkey.counter),
-      transports: (passkey.transports ?? []) as AuthenticatorTransportFuture[],
-    },
-  });
+    if (!verification.verified) {
+      await recordRateFailure(client, ipBucket, MAX_IP_FAILURES);
+      return { status: 'failed' as const };
+    }
 
-  deleteCookie(c, CHALLENGE_COOKIE, { path: '/api/auth' });
-
-  if (!verification.verified) {
-    return c.json({ error: 'WEBAUTHN_AUTH_FAILED' }, 401);
-  }
-
-  await withPgClient(c.env, async (client) => {
     await client.query('UPDATE passkeys SET counter = $1 WHERE credential_id = $2', [
       verification.authenticationInfo.newCounter,
       passkey.credential_id,
     ]);
+    await client.query('DELETE FROM auth_rate_limits WHERE bucket_key = $1', [ipBucket]);
+    await issueSessionCookie(c, body.deviceLabel ?? passkey.label, client);
+    return { status: 'ok' as const };
   });
 
-  await issueSessionCookie(c, body.deviceLabel ?? passkey.label);
+  deleteCookie(c, CHALLENGE_COOKIE, { path: '/api/auth' });
+
+  if (outcome.status === 'rate_limited') {
+    c.header('Retry-After', String(outcome.retryAfterSec));
+    return c.json({ error: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSec }, 429);
+  }
+  if (outcome.status !== 'ok') {
+    return c.json({ error: 'WEBAUTHN_AUTH_FAILED' }, 401);
+  }
   return c.json({ authenticated: true });
 });
 
 /**
- * Consume a single-use 128-bit recovery code to restore access and allow enrolling a new passkey.
+ * Consume a single-use 128-bit recovery code (rate-limited + session-capped in ONE transaction).
  */
 authRoutes.post('/recover', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as {
+  const body = (await c.req.json().catch(() => null)) as {
     code?: string;
     deviceLabel?: string;
-  };
+  } | null;
 
-  if (!body.code) {
+  if (!body?.code || typeof body.code !== 'string') {
     return c.json({ error: 'RECOVERY_CODE_REQUIRED' }, 400);
   }
 
+  const ipBucket = getClientIpBucket(c, 'rec:ip');
   const hash = await sha256Hex(normalizeRecoveryCode(body.code));
   const rawToken = generateSessionToken();
   const tokenHash = await sha256Hex(rawToken);
   const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
   const deviceLabel = (body.deviceLabel ?? 'Recovered session').slice(0, 80);
 
-  // Atomic consume + session insert in ONE transaction (never burns last code without creating session)
-  const consumed = await withPgClient(c.env, async (client) => {
+  const outcome = await withPgClient(c.env, async (client) => {
+    const rate = await checkIpRateLimit(client, ipBucket);
+    if (rate.locked) return { status: 'rate_limited' as const, retryAfterSec: rate.retryAfterSec };
+
     await client.query('BEGIN');
     try {
       const res = await client.query(
@@ -619,36 +695,43 @@ authRoutes.post('/recover', async (c) => {
       );
       if ((res.rowCount ?? 0) !== 1) {
         await client.query('ROLLBACK');
-        return false;
+        await recordRateFailure(client, ipBucket, MAX_IP_FAILURES);
+        return { status: 'invalid' as const };
       }
-      await client.query(
-        `INSERT INTO sessions (token_hash, device_label, expires_at, last_used_at)
-         VALUES ($1, $2, $3, now())`,
-        [tokenHash, deviceLabel, expiresAt]
-      );
+      await insertCappedSession(client, tokenHash, deviceLabel, expiresAt);
+      await client.query('DELETE FROM auth_rate_limits WHERE bucket_key = $1', [ipBucket]);
       await client.query('COMMIT');
-      return true;
+      return { status: 'ok' as const };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       throw err;
     }
   });
 
-  if (!consumed) {
+  if (outcome.status === 'rate_limited') {
+    c.header('Retry-After', String(outcome.retryAfterSec));
+    return c.json({ error: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSec }, 429);
+  }
+  if (outcome.status !== 'ok') {
     return c.json({ error: 'INVALID_OR_USED_RECOVERY_CODE' }, 401);
   }
 
-  setCookie(c, SESSION_COOKIE, rawToken, {
-    httpOnly: true,
-    secure: c.env.APP_ENV !== 'development',
-    sameSite: 'Lax',
-    path: '/',
-    maxAge: SESSION_MAX_AGE_SECONDS,
-  });
+  setSessionCookie(c, rawToken);
   return c.json({
     authenticated: true,
-    message: 'Recovery code accepted. Enroll a replacement passkey in Settings.',
+    message: 'Recovery code accepted.',
   });
+});
+
+/**
+ * Revoke ALL active sessions across every device (authenticated).
+ */
+authRoutes.post('/sessions/revoke-all', requireAuth, async (c) => {
+  await withRequestPgClient(c, async (client) => {
+    await client.query('DELETE FROM sessions');
+  });
+  deleteCookie(c, SESSION_COOKIE, { path: '/' });
+  return c.json({ ok: true, preserveOutbox: true });
 });
 
 authRoutes.post('/logout', async (c) => {

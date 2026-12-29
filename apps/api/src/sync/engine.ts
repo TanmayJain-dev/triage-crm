@@ -1,4 +1,9 @@
 import {
+  AttachmentSchema,
+  CaptureSchema,
+  ItemSchema,
+  NoteSchema,
+  ProjectSchema,
   SyncPushRequestSchema,
   newId,
 } from '@triage/shared';
@@ -22,6 +27,59 @@ export class FullResyncRequiredError extends Error {
 }
 
 export type ConflictResolution = 'keep_server' | 'apply_mine' | 'keep_both';
+
+/**
+ * Validate a merged entity payload against its canonical Zod schema before writing to Postgres.
+ * Also prevents clients from spoofing server-generated `conflict_review` records or `conflictDetails`.
+ */
+function validateMergedEntity(
+  entityType: EntityType,
+  mergedData: Record<string, unknown>,
+  patch: Record<string, unknown>,
+  existing: StoredEntity | null
+): { ok: true; data: Record<string, unknown> } | { ok: false; error: string } {
+  if (entityType === 'item') {
+    const isExistingConflict = existing?.data['kind'] === 'conflict_review';
+    if (!isExistingConflict && (patch['kind'] === 'conflict_review' || patch['conflictDetails'] != null)) {
+      return { ok: false, error: 'Client cannot create or spoof conflict_review items' };
+    }
+    const parsed = ItemSchema.safeParse(mergedData);
+    if (!parsed.success) {
+      return { ok: false, error: `INVALID_ITEM: ${parsed.error.issues[0]?.message ?? 'validation failed'}` };
+    }
+    return { ok: true, data: parsed.data as unknown as Record<string, unknown> };
+  }
+
+  if (entityType === 'project') {
+    const parsed = ProjectSchema.safeParse(mergedData);
+    if (!parsed.success) {
+      return { ok: false, error: `INVALID_PROJECT: ${parsed.error.issues[0]?.message ?? 'validation failed'}` };
+    }
+    return { ok: true, data: parsed.data as unknown as Record<string, unknown> };
+  }
+
+  if (entityType === 'note') {
+    const parsed = NoteSchema.safeParse(mergedData);
+    if (!parsed.success) {
+      return { ok: false, error: `INVALID_NOTE: ${parsed.error.issues[0]?.message ?? 'validation failed'}` };
+    }
+    return { ok: true, data: parsed.data as unknown as Record<string, unknown> };
+  }
+
+  if (entityType === 'capture') {
+    const parsed = CaptureSchema.safeParse(mergedData);
+    if (!parsed.success) {
+      return { ok: false, error: `INVALID_CAPTURE: ${parsed.error.issues[0]?.message ?? 'validation failed'}` };
+    }
+    return { ok: true, data: parsed.data as unknown as Record<string, unknown> };
+  }
+
+  const parsed = AttachmentSchema.safeParse(mergedData);
+  if (!parsed.success) {
+    return { ok: false, error: `INVALID_ATTACHMENT: ${parsed.error.issues[0]?.message ?? 'validation failed'}` };
+  }
+  return { ok: true, data: parsed.data as unknown as Record<string, unknown> };
+}
 
 async function createConflictReviewItem(
   tx: SyncTxContext,
@@ -161,19 +219,36 @@ export async function pushOps(
           continue;
         }
 
+        const candidateData: Record<string, unknown> = {
+          ...op.patch,
+          id: op.entityId,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        const validated = validateMergedEntity(op.entityType, candidateData, op.patch, null);
+        if (!validated.ok) {
+          await tx.recordAppliedOp({
+            opId: op.opId,
+            entityId: op.entityId,
+            result: 'rejected',
+            seq: await tx.getCurrentSeq(),
+          });
+          opResults.push({
+            opId: op.opId,
+            status: 'rejected',
+            error: validated.error,
+          });
+          continue;
+        }
+
         const nextEntity: StoredEntity = {
           id: op.entityId,
           entityType: op.entityType,
           version: 1,
           updatedAt: nowIso,
           deletedAt: null,
-          data: {
-            ...op.patch,
-            id: op.entityId,
-            version: 1,
-            updatedAt: nowIso,
-            deletedAt: null,
-          },
+          data: validated.data,
         };
         await tx.insertEntity(nextEntity);
         const seq = await tx.nextSeq();
@@ -268,22 +343,41 @@ export async function pushOps(
 
       const nextVersion = existing.version + 1;
       const nextDeletedAt = op.action === 'delete' ? nowIso : existing.deletedAt;
-      const mergedData: Record<string, unknown> =
-        op.action === 'delete'
-          ? {
-              ...existing.data,
-              version: nextVersion,
-              updatedAt: nowIso,
-              deletedAt: nextDeletedAt,
-            }
-          : {
-              ...existing.data,
-              ...op.patch,
-              id: op.entityId,
-              version: nextVersion,
-              updatedAt: nowIso,
-              deletedAt: null,
-            };
+      let mergedData: Record<string, unknown>;
+
+      if (op.action === 'delete') {
+        mergedData = {
+          ...existing.data,
+          version: nextVersion,
+          updatedAt: nowIso,
+          deletedAt: nextDeletedAt,
+        };
+      } else {
+        const candidate: Record<string, unknown> = {
+          ...existing.data,
+          ...op.patch,
+          id: op.entityId,
+          version: nextVersion,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        const validated = validateMergedEntity(op.entityType, candidate, op.patch, existing);
+        if (!validated.ok) {
+          await tx.recordAppliedOp({
+            opId: op.opId,
+            entityId: op.entityId,
+            result: 'rejected',
+            seq: await tx.getCurrentSeq(),
+          });
+          opResults.push({
+            opId: op.opId,
+            status: 'rejected',
+            error: validated.error,
+          });
+          continue;
+        }
+        mergedData = validated.data;
+      }
 
       const nextEntity: StoredEntity = {
         id: op.entityId,
@@ -357,9 +451,7 @@ export async function pushOps(
   });
 
   if (store.recordDeviceSync) {
-    await store.recordDeviceSync(req.deviceId, highWaterSeq).catch(() => {
-      // non-fatal metadata update
-    });
+    await store.recordDeviceSync(req.deviceId, highWaterSeq).catch(() => {});
   }
 
   return {
@@ -418,7 +510,7 @@ export async function resolveConflict(
     if (!conflictItem || conflictItem.data['kind'] !== 'conflict_review') {
       throw new Error('CONFLICT_NOT_FOUND');
     }
-    if (conflictItem.data['status'] === 'done' || conflictItem.deletedAt !== null) {
+    if (conflictItem.data['status'] === 'done') {
       throw new Error('CONFLICT_ALREADY_RESOLVED');
     }
 
@@ -490,7 +582,6 @@ export async function resolveConflict(
       });
     }
 
-    // Mark the conflict_review item done
     const resolvedConflict: StoredEntity = {
       ...conflictItem,
       version: conflictItem.version + 1,

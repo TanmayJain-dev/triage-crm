@@ -1,13 +1,16 @@
-import { PanelLeft, PanelRight, Plus, RefreshCw } from 'lucide-react';
+import { PanelLeft, PanelRight, Plus, RefreshCw, X } from 'lucide-react';
+import type { Bucket } from '@triage/shared';
 import type { NavView } from './Sidebar.tsx';
 
 interface HeaderProps {
   view: NavView;
-  itemCount: number;
+  bucketFilter: 'all' | Bucket;
+  viewSubtitle: string;
   unsyncedCount: number;
   isOnline: boolean;
   isSyncing: boolean;
   inspectorOpen: boolean;
+  onClearBucket: () => void;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
   onSyncNow: () => void;
@@ -23,24 +26,29 @@ const VIEW_LABELS: Record<NavView, string> = {
   projects: 'Projects',
 };
 
+const BUCKET_LABELS: Record<Bucket, string> = {
+  academic: 'Academics',
+  project: 'Engineering',
+  career: 'Career',
+  notice: 'Notices',
+  stash: 'Stash',
+  personal: 'Personal',
+};
+
 export function Header({
   view,
-  itemCount,
+  bucketFilter,
+  viewSubtitle,
   unsyncedCount,
   isOnline,
   isSyncing,
   inspectorOpen,
+  onClearBucket,
   onToggleSidebar,
   onToggleInspector,
   onSyncNow,
   onOpenCapture,
 }: HeaderProps) {
-  const todayFormatted = new Date().toLocaleDateString('en-IN', {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  });
-
   return (
     <header
       className="h-12 shrink-0 px-4 md:px-6 flex items-center justify-between gap-3"
@@ -61,7 +69,7 @@ export function Header({
           <PanelLeft size={15} strokeWidth={1.5} />
         </button>
 
-        <h1 className="text-[15px] font-medium tracking-[-0.01em] truncate">
+        <h1 className="text-[15px] font-semibold tracking-[-0.02em] truncate">
           {VIEW_LABELS[view]}
         </h1>
 
@@ -69,8 +77,21 @@ export function Header({
           className="hidden sm:inline text-xs font-mono-num shrink-0"
           style={{ color: 'var(--t-ink-3)' }}
         >
-          {view === 'today' ? todayFormatted : `${itemCount} active`}
+          {viewSubtitle}
         </span>
+
+        {bucketFilter !== 'all' && (view === 'today' || view === 'roadmap' || view === 'attention') && (
+          <button
+            type="button"
+            onClick={onClearBucket}
+            className="h-6 px-2 rounded-full flex items-center gap-1 text-[11px] row-hover cursor-pointer"
+            style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-2)' }}
+            title="Clear bucket filter"
+          >
+            <span>{BUCKET_LABELS[bucketFilter]}</span>
+            <X size={11} strokeWidth={1.5} />
+          </button>
+        )}
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
@@ -80,15 +101,15 @@ export function Header({
           disabled={isSyncing}
           className="h-7 px-2 rounded-[6px] flex items-center gap-1.5 text-xs font-mono-num row-hover ease-triage transition-colors cursor-pointer"
           style={{ color: unsyncedCount > 0 ? 'var(--t-warn)' : 'var(--t-ink-3)' }}
-          title={isOnline ? 'Sync now' : 'Offline — edits queued in strict outbox'}
+          title={isOnline ? 'Sync now' : 'Offline — changes will sync when reconnected'}
         >
           <RefreshCw size={13} strokeWidth={1.5} className={isSyncing ? 'animate-spin' : ''} />
           <span className="hidden sm:inline">
             {!isOnline
               ? 'Offline'
               : unsyncedCount > 0
-                ? `${unsyncedCount} unsynced`
-                : 'Synced'}
+                ? `${unsyncedCount} pending`
+                : 'Up to date'}
           </span>
         </button>
 
@@ -101,8 +122,8 @@ export function Header({
               color: inspectorOpen ? 'var(--t-ink-1)' : 'var(--t-ink-3)',
               backgroundColor: inspectorOpen ? 'var(--t-active)' : 'transparent',
             }}
-            aria-label="Toggle inspector"
-            title="Toggle inspector (I)"
+            aria-label="Toggle details"
+            title="Toggle details (I)"
           >
             <PanelRight size={15} strokeWidth={1.5} />
           </button>

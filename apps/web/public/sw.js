@@ -1,20 +1,28 @@
-/* Triage PWA Service Worker
- * - Offline app-shell caching
+/* Triage PWA Service Worker (v4)
+ * - Cache-first for immutable hashed /assets/* (never returns text/html for JS/CSS/fonts)
+ * - Network-first with 5s lie-fi timeout for HTML navigations
+ * - Controlled update via postMessage({ type: 'SKIP_WAITING' }) — no jarring mid-session reload
  * - Intercepts POST /share-target inside event.waitUntil(), persists into
  *   IndexedDB `share_queue` with `durability: 'strict'` BEFORE redirecting 303.
  * - Never wipes local outbox on update.
  */
 
-const SHELL_CACHE = 'triage-shell-v3';
+const SHELL_CACHE = 'triage-shell-v4';
 const SHARE_DB_NAME = 'triage_share_queue';
 const SHARE_STORE = 'share_queue';
 const SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.svg', '/icon-512.svg'];
+const NAV_TIMEOUT_MS = 5000;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_URLS)).catch(() => {})
   );
-  self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -67,6 +75,16 @@ async function saveSharedPayloadStrict(record) {
   });
 }
 
+async function fetchWithTimeout(request, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(request, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
@@ -111,17 +129,21 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache /api/* calls
-  if (url.pathname.startsWith('/api/') || event.request.method !== 'GET') {
+  // Never cache /api/* or cross-origin requests
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/api/') ||
+    event.request.method !== 'GET'
+  ) {
     return;
   }
 
-  // Network-first for HTML navigations so deploys/rebuilds never get stuck on a stale index.html
+  // Network-first with 5s timeout for HTML navigations
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request)
+      fetchWithTimeout(event.request, NAV_TIMEOUT_MS)
         .then((res) => {
-          if (res.ok && url.origin === self.location.origin) {
+          if (res.ok) {
             const copy = res.clone();
             event.waitUntil(
               caches.open(SHELL_CACHE).then((cache) => cache.put('/index.html', copy))
@@ -134,19 +156,41 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for static assets (waitUntil prevents SW termination mid-update)
+  // Cache-first for immutable hashed /assets/* (NEVER return text/html fallback for JS/CSS/fonts!)
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((res) => {
+          const contentType = (res.headers.get('content-type') || '').toLowerCase();
+          if (res.ok && !contentType.includes('text/html')) {
+            const copy = res.clone();
+            event.waitUntil(
+              caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy))
+            );
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for other same-origin static files (manifest, icons)
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)
         .then((res) => {
-          if (res.ok && url.origin === self.location.origin) {
+          const contentType = (res.headers.get('content-type') || '').toLowerCase();
+          if (res.ok && !contentType.includes('text/html')) {
             const copy = res.clone();
-            const putPromise = caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy));
-            event.waitUntil(putPromise);
+            event.waitUntil(
+              caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy))
+            );
           }
           return res;
         })
-        .catch(() => cached || caches.match('/index.html'));
+        .catch(() => cached || new Response('', { status: 503 }));
       if (cached) {
         event.waitUntil(networkFetch.catch(() => {}));
         return cached;

@@ -1,8 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { SyncPushRequestSchema } from '@triage/shared';
-import type { Env } from './env.ts';
-import { withPgClient } from './db/client.ts';
+import { SyncPushRequestSchema, UuidSchema } from '@triage/shared';
 import { PostgresSyncStore } from './sync/postgres-store.ts';
 import {
   FullResyncRequiredError,
@@ -11,18 +9,21 @@ import {
   pushOps,
   resolveConflict,
 } from './sync/engine.ts';
-import { authRoutes, requireAuth } from './auth/routes.ts';
+import { authRoutes, requireAuth, withRequestPgClient } from './auth/routes.ts';
+import type { AppHonoEnv } from './auth/routes.ts';
 import { telegramWebhookRoutes } from './webhooks/telegram.ts';
 import { gmailWebhookRoutes } from './webhooks/gmail.ts';
 import { aiRoutes } from './ai/routes.ts';
 
+const MAX_API_BODY_BYTES = 1_048_576; // 1 MB hard cap before JSON parse
+
 const CSP_POLICY = [
   "default-src 'self'",
-  "img-src 'self' data: blob:",
-  "connect-src 'self' https://www.googleapis.com https://tjstats.vercel.app",
-  "script-src 'self' https://tjstats.vercel.app",
+  "img-src 'self' data: blob: https://cdn.tldraw.com",
+  "connect-src 'self' https://www.googleapis.com https://cdn.tldraw.com",
+  "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "font-src 'self' data:",
+  "font-src 'self' data: https://cdn.tldraw.com",
   "worker-src 'self' blob:",
   "frame-src 'self' blob:",
   "object-src 'none'",
@@ -34,10 +35,22 @@ const ResolveConflictSchema = z.object({
   resolution: z.enum(['keep_server', 'apply_mine', 'keep_both']),
 });
 
-const app = new Hono<{ Bindings: Env }>();
+const PullQuerySchema = z.object({
+  since: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(1).max(250).default(100),
+  highWater: z.coerce.number().int().min(0).optional(),
+});
 
-// Strict security headers on every response (blocks remote Markdown tracking pixels & XSS)
+const app = new Hono<AppHonoEnv>();
+
+// Strict security headers + early Content-Length guard on API writes
 app.use('*', async (c, next) => {
+  if (c.req.path.startsWith('/api/') && c.req.method === 'POST') {
+    const contentLength = Number(c.req.header('Content-Length') ?? '0');
+    if (contentLength > MAX_API_BODY_BYTES) {
+      return c.json({ error: 'PAYLOAD_TOO_LARGE' }, 413);
+    }
+  }
   await next();
   c.header('Content-Security-Policy', CSP_POLICY);
   c.header('X-Content-Type-Options', 'nosniff');
@@ -58,14 +71,12 @@ app.get('/api/health', (c) => {
   });
 });
 
-// Auth, Webhooks, and Opt-in AI routes
 app.route('/api/auth', authRoutes);
 app.route('/api/webhooks/telegram', telegramWebhookRoutes);
 app.route('/api/webhooks/gmail', gmailWebhookRoutes);
 app.route('/api/ai', aiRoutes);
 
-// Protected Delta-Sync routes
-const syncRoutes = new Hono<{ Bindings: Env }>();
+const syncRoutes = new Hono<AppHonoEnv>();
 syncRoutes.use('*', requireAuth);
 
 syncRoutes.post('/push', async (c) => {
@@ -74,7 +85,7 @@ syncRoutes.post('/push', async (c) => {
     return c.json({ error: 'INVALID_SYNC_PAYLOAD', issues: parsed.error.issues }, 400);
   }
 
-  const response = await withPgClient(c.env, async (client) => {
+  const response = await withRequestPgClient(c, async (client) => {
     const store = new PostgresSyncStore(client);
     return pushOps(store, parsed.data);
   });
@@ -83,13 +94,19 @@ syncRoutes.post('/push', async (c) => {
 });
 
 syncRoutes.get('/pull', async (c) => {
-  const since = Math.max(0, Number(c.req.query('since') ?? '0') || 0);
-  const limit = Math.max(1, Math.min(250, Number(c.req.query('limit') ?? '100') || 100));
-  const highWaterRaw = c.req.query('highWater');
-  const highWater = highWaterRaw !== undefined ? Number(highWaterRaw) : undefined;
+  const parsedQuery = PullQuerySchema.safeParse({
+    since: c.req.query('since'),
+    limit: c.req.query('limit'),
+    highWater: c.req.query('highWater'),
+  });
+  if (!parsedQuery.success) {
+    return c.json({ error: 'INVALID_PULL_QUERY', issues: parsedQuery.error.issues }, 400);
+  }
+
+  const { since, limit, highWater } = parsedQuery.data;
 
   try {
-    const response = await withPgClient(c.env, async (client) => {
+    const response = await withRequestPgClient(c, async (client) => {
       const store = new PostgresSyncStore(client);
       return pullChanges(store, since, limit, highWater);
     });
@@ -109,7 +126,7 @@ syncRoutes.get('/pull', async (c) => {
 });
 
 syncRoutes.get('/snapshot', async (c) => {
-  const snapshot = await withPgClient(c.env, async (client) => {
+  const snapshot = await withRequestPgClient(c, async (client) => {
     const store = new PostgresSyncStore(client);
     return getSnapshot(store);
   });
@@ -117,14 +134,18 @@ syncRoutes.get('/snapshot', async (c) => {
 });
 
 syncRoutes.post('/conflicts/:id/resolve', async (c) => {
+  const conflictId = c.req.param('id');
+  if (!UuidSchema.safeParse(conflictId).success) {
+    return c.json({ error: 'INVALID_CONFLICT_ID' }, 400);
+  }
+
   const parsed = ResolveConflictSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
     return c.json({ error: 'INVALID_RESOLUTION' }, 400);
   }
 
-  const conflictId = c.req.param('id');
   try {
-    const result = await withPgClient(c.env, async (client) => {
+    const result = await withRequestPgClient(c, async (client) => {
       const store = new PostgresSyncStore(client);
       return resolveConflict(store, conflictId, parsed.data.resolution);
     });
@@ -142,7 +163,6 @@ syncRoutes.post('/conflicts/:id/resolve', async (c) => {
 
 app.route('/api/sync', syncRoutes);
 
-// Worker Static Assets fallback for SPA routes
 app.all('*', async (c) => {
   if (c.req.path.startsWith('/api/')) {
     return c.json({ error: 'NOT_FOUND' }, 404);

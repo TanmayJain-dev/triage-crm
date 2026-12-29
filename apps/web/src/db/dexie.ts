@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie';
-import { newId } from '@triage/shared';
+import { computeSnapshotOverlay, newId, recoverInFlightEntries } from '@triage/shared';
 import type {
   Attachment,
   Capture,
@@ -203,6 +203,63 @@ export async function getUnsyncedCount(): Promise<number> {
 
 export async function getRejectedOps(): Promise<RejectedOpRecord[]> {
   return db.rejectedOps.orderBy('rejectedAt').reverse().toArray();
+}
+
+export async function getStalledOutboxOps(): Promise<OutboxRecord[]> {
+  const all = await db.outbox.toArray();
+  return all.filter((op) => op.attempts >= MAX_OUTBOX_ATTEMPTS);
+}
+
+/**
+ * Reset any op stuck at `inFlight: 1` from a prior tab/browser crash back to `0`.
+ * Safe because the server deduplicates via `applied_ops(op_id)`.
+ */
+export async function resetStuckInFlightOps(): Promise<number> {
+  return db.transaction('rw', db.outbox, async () => {
+    const all = await db.outbox.toArray();
+    const { recovered, resetCount } = recoverInFlightEntries(all);
+    if (resetCount > 0) {
+      await db.outbox.bulkPut(recovered);
+    }
+    return resetCount;
+  });
+}
+
+export async function retryStalledOps(): Promise<void> {
+  await db.transaction('rw', db.outbox, async () => {
+    const all = await db.outbox.toArray();
+    for (const op of all) {
+      if (op.attempts >= MAX_OUTBOX_ATTEMPTS) {
+        await db.outbox.put({ ...op, inFlight: 0, attempts: 0, lastError: null });
+      }
+    }
+  });
+}
+
+export async function retryRejectedOp(opId: string): Promise<void> {
+  await db.transaction('rw', [db.rejectedOps, db.outbox], async () => {
+    const rec = await db.rejectedOps.get(opId);
+    if (!rec) return;
+    const { rejectedAt: _r, serverError: _e, ...baseOp } = rec;
+    await db.outbox.put({ ...baseOp, opId: newId(), inFlight: 0, attempts: 0, lastError: null });
+    await db.rejectedOps.delete(opId);
+  });
+}
+
+export async function dismissRejectedOp(opId: string): Promise<void> {
+  await db.rejectedOps.delete(opId);
+}
+
+export async function getPendingBlobs(): Promise<PendingBlobRecord[]> {
+  return db.pendingBlobs.orderBy('createdAt').reverse().toArray();
+}
+
+export async function deletePendingBlob(id: string): Promise<void> {
+  await db.pendingBlobs.delete(id);
+}
+
+export async function getNoteById(id: string): Promise<Note | undefined> {
+  return db.notes.get(id);
 }
 
 /**
@@ -447,15 +504,44 @@ export async function hydrateFromSnapshot(
 
       await db.meta.put({ key: 'lastSeq', value: String(highWaterSeq) });
 
-      // Re-apply pending local outbox edits on top of the snapshot inside the same TX
+      // Re-apply pending local outbox edits safely (never resurrecting server-deleted rows)
       const pendingOps = await db.outbox.orderBy('createdAt').toArray();
       for (const op of pendingOps) {
         const table = tableForEntity(op.entityType);
         const current = await table.get(op.entityId);
-        if (op.action === 'delete') {
-          if (current) await table.put({ ...current, deletedAt: op.createdAt });
-        } else {
-          await table.put({ ...(current ?? {}), ...op.patch, id: op.entityId, deletedAt: null });
+        const decision = computeSnapshotOverlay(current, op);
+        if (decision.kind === 'put') {
+          await table.put(decision.record);
+        } else if (decision.kind === 'skip_conflict_notice') {
+          const conflictId = newId();
+          await db.items.put({
+            id: conflictId,
+            version: 1,
+            updatedAt: op.createdAt,
+            deletedAt: null,
+            bucket: 'notice',
+            kind: 'conflict_review',
+            status: 'inbox',
+            title: `Offline edit to removed ${op.entityType}`,
+            bodyMd: 'This record was removed on another device before your offline edit synced.',
+            projectId: null,
+            subjectCode: null,
+            priority: 3,
+            startAt: null,
+            dueAt: null,
+            isMilestone: false,
+            tags: ['sync-conflict'],
+            sourceRef: { localOnly: true, opId: op.opId },
+            conflictDetails: {
+              entityType: op.entityType,
+              entityId: op.entityId,
+              reason: 'edit_vs_delete',
+              serverVersion: op.baseVersion,
+              serverSnapshot: null,
+              localPatch: op.patch,
+              baseVersion: op.baseVersion,
+            },
+          });
         }
       }
     }
