@@ -42,7 +42,15 @@ export function AuthGate({
         }),
       });
       if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          retryAfterSeconds?: number;
+        };
+        if (res.status === 429) {
+          throw new Error(
+            `Too many attempts. Try again in ${data.retryAfterSeconds ?? 900}s.`
+          );
+        }
         throw new Error(
           data.error === 'PASSWORD_LOGIN_DISABLED'
             ? 'OWNER_PASSWORD is not configured on the server yet.'

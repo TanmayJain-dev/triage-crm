@@ -97,7 +97,7 @@ describe('1-way Obsidian exporter', () => {
     expect(readFileSync(filePath, 'utf8')).toContain('Stable body');
   });
 
-  it('skips Canvas Studio notes (folder Canvas or __triageCanvas JSON marker)', () => {
+  it('skips Canvas Studio notes (folder Canvas or compact/pretty-printed __triageCanvas JSON)', () => {
     const vault = makeVault();
     const res = exportNotesToVault(vault, [
       {
@@ -112,7 +112,7 @@ describe('1-way Obsidian exporter', () => {
         id: 'dddddddd-1111-4222-8333-444444444444',
         title: 'Marker Only Canvas',
         folder: 'General',
-        bodyMd: '{"__triageCanvas":1,"version":1,"snapshot":{}}',
+        bodyMd: '{\n  "__triageCanvas": 1,\n  "version": 1,\n  "snapshot": {}\n}',
         updatedAt: '2026-12-29T10:00:00Z',
         version: 1,
       },

@@ -83,6 +83,12 @@ export async function requireAuth(
   await next();
 }
 
+const MAX_ACTIVE_SESSIONS = 10;
+const RATE_WINDOW_MS = 15 * 60 * 1000;
+const RATE_LOCK_MS = 15 * 60 * 1000;
+const MAX_IP_FAILURES = 5;
+const MAX_GLOBAL_FAILURES = 20;
+
 async function issueSessionCookie(
   c: Context<{ Bindings: Env }>,
   deviceLabel: string
@@ -96,6 +102,16 @@ async function issueSessionCookie(
       `INSERT INTO sessions (token_hash, device_label, expires_at, last_used_at)
        VALUES ($1, $2, $3, now())`,
       [tokenHash, deviceLabel.slice(0, 80), expiresAt]
+    );
+    // Keep at most MAX_ACTIVE_SESSIONS newest sessions to prevent unbounded session accumulation
+    await client.query(
+      `DELETE FROM sessions
+       WHERE token_hash IN (
+         SELECT token_hash FROM sessions
+         ORDER BY last_used_at DESC
+         OFFSET $1
+       )`,
+      [MAX_ACTIVE_SESSIONS]
     );
   });
 
@@ -388,26 +404,99 @@ authRoutes.post('/login/password', async (c) => {
     return c.json({ error: 'PASSWORD_LOGIN_DISABLED' }, 503);
   }
 
+  const rawIp = c.req.header('CF-Connecting-IP') ?? 'unknown';
+  const ipHash = (await sha256Hex(`triage-rl:${rawIp}`)).slice(0, 32);
+  const ipBucket = `pw:ip:${ipHash}`;
+  const globalBucket = 'pw:global';
+
   const body = (await c.req.json().catch(() => ({}))) as {
     password?: string;
     deviceLabel?: string;
   };
   const submitted = typeof body.password === 'string' ? body.password : '';
+  const nowMs = Date.now();
 
-  if (!submitted || submitted.length > 512) {
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    return c.json({ error: 'INVALID_PASSWORD' }, 401);
+  // Persistent cross-isolate rate-limit check in Postgres
+  const lockCheck = await withPgClient(c.env, async (client) => {
+    const res = await client.query<{
+      bucket_key: string;
+      locked_until: Date | string | null;
+    }>(
+      'SELECT bucket_key, locked_until FROM auth_rate_limits WHERE bucket_key = ANY($1::text[])',
+      [[ipBucket, globalBucket]]
+    );
+    let maxLockedMs = 0;
+    for (const row of res.rows) {
+      if (!row.locked_until) continue;
+      const lockedMs =
+        row.locked_until instanceof Date
+          ? row.locked_until.getTime()
+          : new Date(row.locked_until).getTime();
+      if (lockedMs > maxLockedMs) maxLockedMs = lockedMs;
+    }
+    return maxLockedMs;
+  });
+
+  if (lockCheck > nowMs) {
+    const retryAfterSec = Math.max(1, Math.ceil((lockCheck - nowMs) / 1000));
+    c.header('Retry-After', String(retryAfterSec));
+    return c.json(
+      { error: 'RATE_LIMITED', retryAfterSeconds: retryAfterSec },
+      429
+    );
   }
 
-  const match = await constantTimeEqual(submitted, expected);
+  const match =
+    submitted.length > 0 &&
+    submitted.length <= 512 &&
+    (await constantTimeEqual(submitted, expected));
+
   if (!match) {
-    // 0 ms Worker CPU delay slows naive brute-force bursts
+    const recordFailure = async (bucket: string, limit: number) => {
+      await withPgClient(c.env, async (client) => {
+        await client.query(
+          `INSERT INTO auth_rate_limits (bucket_key, failures, window_start, locked_until)
+           VALUES ($1, 1, now(), NULL)
+           ON CONFLICT (bucket_key) DO UPDATE SET
+             failures = CASE
+               WHEN auth_rate_limits.window_start < now() - ($2 * interval '1 millisecond') THEN 1
+               ELSE auth_rate_limits.failures + 1
+             END,
+             window_start = CASE
+               WHEN auth_rate_limits.window_start < now() - ($2 * interval '1 millisecond') THEN now()
+               ELSE auth_rate_limits.window_start
+             END,
+             locked_until = CASE
+               WHEN (
+                 CASE
+                   WHEN auth_rate_limits.window_start < now() - ($2 * interval '1 millisecond') THEN 1
+                   ELSE auth_rate_limits.failures + 1
+                 END
+               ) >= $3 THEN now() + ($4 * interval '1 millisecond')
+               ELSE NULL
+             END`,
+          [bucket, RATE_WINDOW_MS, limit, RATE_LOCK_MS]
+        );
+      });
+    };
+    await Promise.all([
+      recordFailure(ipBucket, MAX_IP_FAILURES),
+      recordFailure(globalBucket, MAX_GLOBAL_FAILURES),
+    ]);
     await new Promise((resolve) => setTimeout(resolve, 600));
     return c.json({ error: 'INVALID_PASSWORD' }, 401);
   }
+
+  // Clear IP failure counter on valid password
+  await withPgClient(c.env, async (client) => {
+    await client.query('DELETE FROM auth_rate_limits WHERE bucket_key = $1', [ipBucket]);
+  });
 
   await issueSessionCookie(c, (body.deviceLabel ?? 'Password login').slice(0, 80));
-  return c.json({ authenticated: true });
+  return c.json({
+    authenticated: true,
+    weakPasswordWarning: expected.length < 12,
+  });
 });
 
 authRoutes.post('/login/options', async (c) => {

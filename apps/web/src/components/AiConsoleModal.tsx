@@ -73,7 +73,11 @@ export function AiConsoleModal({
     if (live) {
       setProposalId(live.proposalId);
       setPlan(live.plan);
-      setProviderLabel(live.model);
+      if (live.executionMode === 'local_fallback') {
+        setProviderLabel(`local-fallback (external AI failed: ${live.fallbackReason ?? 'unknown'})`);
+      } else {
+        setProviderLabel(live.model);
+      }
       setStage('proposed');
       return;
     }

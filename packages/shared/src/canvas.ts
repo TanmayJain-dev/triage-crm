@@ -5,7 +5,11 @@
 
 export const CANVAS_FOLDER = 'Canvas' as const;
 export const CANVAS_MARKER_VERSION = 1 as const;
-export const CANVAS_SIZE_WARN_BYTES = 1_500_000; // 1.5 MB soft warning threshold
+// Aligned strictly below NoteSchema.bodyMd max (250,000 chars) so Canvas saves never silently fail server validation!
+export const CANVAS_MAX_CHARS = 240_000;
+export const CANVAS_SIZE_WARN_BYTES = 180_000; // Soft warning at ~180 KB before hard 240k-char sync ceiling
+export const CANVAS_MAX_RECORDS = 5_000;
+export const CANVAS_MAX_NESTING_DEPTH = 32;
 
 export interface TriageCanvasEnvelope {
   __triageCanvas: 1;
@@ -13,8 +17,36 @@ export interface TriageCanvasEnvelope {
   snapshot: Record<string, unknown>;
 }
 
+function isCanvasEnvelopeObject(parsed: unknown): parsed is TriageCanvasEnvelope {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const rec = parsed as Record<string, unknown>;
+  return (
+    rec['__triageCanvas'] === CANVAS_MARKER_VERSION &&
+    rec['version'] === 1 &&
+    Boolean(rec['snapshot']) &&
+    typeof rec['snapshot'] === 'object' &&
+    !Array.isArray(rec['snapshot'])
+  );
+}
+
+function exceedsMaxDepth(value: unknown, maxDepth: number, depth = 0): boolean {
+  if (depth > maxDepth) return true;
+  if (!value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (exceedsMaxDepth(item, maxDepth, depth + 1)) return true;
+    }
+    return false;
+  }
+  for (const v of Object.values(value as Record<string, unknown>)) {
+    if (exceedsMaxDepth(v, maxDepth, depth + 1)) return true;
+  }
+  return false;
+}
+
 /**
- * Returns true if a Note represents a Canvas Studio scene (either by folder or JSON marker).
+ * Returns true if a Note represents a Canvas Studio scene (by folder OR parsed JSON marker,
+ * handling both compact and pretty-printed JSON).
  */
 export function isCanvasNote(note: {
   folder?: string | null;
@@ -22,7 +54,15 @@ export function isCanvasNote(note: {
 }): boolean {
   if (note.folder === CANVAS_FOLDER) return true;
   const trimmed = (note.bodyMd ?? '').trimStart();
-  return trimmed.startsWith('{"__triageCanvas":1') || trimmed.startsWith('{ "__triageCanvas": 1');
+  if (!trimmed.startsWith('{')) return false;
+  // Fast check before JSON.parse so huge non-canvas markdown notes stay cheap
+  if (!trimmed.includes('"__triageCanvas"')) return false;
+  if (trimmed.length > CANVAS_MAX_CHARS + 50_000) return true;
+  try {
+    return isCanvasEnvelopeObject(JSON.parse(trimmed));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -31,7 +71,9 @@ export function isCanvasNote(note: {
 export function serializeCanvasSnapshot(snapshot: Record<string, unknown>): {
   bodyMd: string;
   sizeBytes: number;
+  charLength: number;
   exceedsWarnLimit: boolean;
+  exceedsHardLimit: boolean;
 } {
   const envelope: TriageCanvasEnvelope = {
     __triageCanvas: CANVAS_MARKER_VERSION,
@@ -40,37 +82,49 @@ export function serializeCanvasSnapshot(snapshot: Record<string, unknown>): {
   };
   const bodyMd = JSON.stringify(envelope);
   const sizeBytes = new TextEncoder().encode(bodyMd).byteLength;
+  const charLength = bodyMd.length;
   return {
     bodyMd,
     sizeBytes,
-    exceedsWarnLimit: sizeBytes > CANVAS_SIZE_WARN_BYTES,
+    charLength,
+    exceedsWarnLimit: sizeBytes > CANVAS_SIZE_WARN_BYTES || charLength > CANVAS_SIZE_WARN_BYTES,
+    exceedsHardLimit: charLength > CANVAS_MAX_CHARS,
   };
 }
 
 /**
- * Safely parses a serialized Canvas Studio snapshot from `notes.bodyMd`.
+ * Safely parses a serialized Canvas Studio snapshot from `notes.bodyMd` with strict
+ * pre-parse size limits, nesting depth check, and record-count guard.
  */
 export function parseCanvasSnapshot(
   bodyMd: string | null | undefined
 ):
-  | { ok: true; snapshot: Record<string, unknown> }
+  | { ok: true; snapshot: Record<string, unknown>; recordCount: number }
   | { ok: false; error: string } {
   if (!bodyMd || !bodyMd.trim()) {
     return { ok: false, error: 'EMPTY_CANVAS_BODY' };
   }
+  if (bodyMd.length > CANVAS_MAX_CHARS) {
+    return { ok: false, error: 'CANVAS_TOO_LARGE' };
+  }
   try {
-    const parsed = JSON.parse(bodyMd) as Partial<TriageCanvasEnvelope>;
-    if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      parsed.__triageCanvas !== 1 ||
-      !parsed.snapshot ||
-      typeof parsed.snapshot !== 'object' ||
-      Array.isArray(parsed.snapshot)
-    ) {
+    const parsed = JSON.parse(bodyMd) as unknown;
+    if (!isCanvasEnvelopeObject(parsed)) {
       return { ok: false, error: 'INVALID_CANVAS_ENVELOPE' };
     }
-    return { ok: true, snapshot: parsed.snapshot as Record<string, unknown> };
+    if (exceedsMaxDepth(parsed.snapshot, CANVAS_MAX_NESTING_DEPTH)) {
+      return { ok: false, error: 'CANVAS_MAX_DEPTH_EXCEEDED' };
+    }
+    const doc = parsed.snapshot['document'] as Record<string, unknown> | undefined;
+    const store = doc && typeof doc === 'object' ? (doc['store'] as Record<string, unknown> | undefined) : undefined;
+    const recordCount =
+      store && typeof store === 'object' && !Array.isArray(store)
+        ? Object.keys(store).length
+        : Object.keys(parsed.snapshot).length;
+    if (recordCount > CANVAS_MAX_RECORDS) {
+      return { ok: false, error: 'CANVAS_TOO_MANY_RECORDS' };
+    }
+    return { ok: true, snapshot: parsed.snapshot, recordCount };
   } catch {
     return { ok: false, error: 'MALFORMED_CANVAS_JSON' };
   }

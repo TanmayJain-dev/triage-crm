@@ -397,12 +397,22 @@ export default function CanvasStudio({
     initialCanvasId || canvasNotes[0]?.id || ''
   );
   const [search, setSearch] = useState('');
-  const [sizeWarning, setSizeWarning] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(
+    canvasNotes.find((n) => n.id === (initialCanvasId || canvasNotes[0]?.id))?.title ?? ''
+  );
+  const [saveState, setSaveState] = useState<'idle' | 'pending' | 'local_saved' | 'warn_size' | 'blocked_size'>('idle');
+  const [sizeBytes, setSizeBytes] = useState(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [editorReady, setEditorReady] = useState(false);
 
   const editorRef = useRef<Editor | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const titleTimerRef = useRef<number | null>(null);
+  const pendingNoteRef = useRef<Note | null>(null);
+  const pendingTitleRef = useRef<{ note: Note; title: string } | null>(null);
+  const isHydratingRef = useRef(false);
   const navRef = useRef(onNavigateLinkedEntity);
   navRef.current = onNavigateLinkedEntity;
 
@@ -431,34 +441,92 @@ export default function CanvasStudio({
     });
   }, [theme, editorReady]);
 
-  // Persist current tldraw store snapshot into active Canvas note (debounced)
-  const schedulePersist = useCallback(
+  // Sync editable title input when active canvas switches
+  useEffect(() => {
+    setTitleDraft(activeCanvas?.title ?? '');
+    setConfirmDeleteId(null);
+    setSaveState('idle');
+    setLoadError(null);
+  }, [activeCanvas?.id]);
+
+  // Persist snapshot immediately (used by debounce timer AND flush on switch/unmount/pagehide)
+  const commitSnapshotNow = useCallback(
     (note: Note) => {
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = window.setTimeout(() => {
-        const editor = editorRef.current;
-        if (!editor) return;
+      const editor = editorRef.current;
+      if (!editor) return;
+      try {
         const rawSnapshot = getSnapshot(editor.store) as unknown as Record<string, unknown>;
-        const { bodyMd, exceedsWarnLimit } = serializeCanvasSnapshot(rawSnapshot);
-        setSizeWarning(exceedsWarnLimit);
+        const { bodyMd, sizeBytes: bytes, exceedsWarnLimit, exceedsHardLimit } =
+          serializeCanvasSnapshot(rawSnapshot);
+        setSizeBytes(bytes);
+        if (exceedsHardLimit) {
+          // NEVER enqueue an oversized note that NoteSchema (250k chars) would reject!
+          setSaveState('blocked_size');
+          return;
+        }
+        setSaveState(exceedsWarnLimit ? 'warn_size' : 'local_saved');
         onSaveCanvasNote(note, { folder: CANVAS_FOLDER, bodyMd });
-      }, 900);
+      } catch {
+        setSaveState('blocked_size');
+      }
     },
     [onSaveCanvasNote]
   );
 
-  // Attach change listener to editor for active canvas
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const target = pendingNoteRef.current;
+    if (target) {
+      pendingNoteRef.current = null;
+      commitSnapshotNow(target);
+    }
+    if (titleTimerRef.current) {
+      window.clearTimeout(titleTimerRef.current);
+      titleTimerRef.current = null;
+    }
+    const pendingTitle = pendingTitleRef.current;
+    if (pendingTitle) {
+      pendingTitleRef.current = null;
+      onSaveCanvasNote(pendingTitle.note, { title: pendingTitle.title.trim() || 'Untitled canvas' });
+    }
+  }, [commitSnapshotNow, onSaveCanvasNote]);
+
+  // Persist current tldraw store snapshot into active Canvas note (debounced 900 ms)
+  const schedulePersist = useCallback(
+    (note: Note) => {
+      if (isHydratingRef.current) return;
+      pendingNoteRef.current = note;
+      setSaveState('pending');
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        pendingNoteRef.current = null;
+        commitSnapshotNow(note);
+      }, 900);
+    },
+    [commitSnapshotNow]
+  );
+
+  // Attach change listener to editor for active canvas + flush on switch/unmount/tab hide
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor || !activeCanvas) return;
 
     const parsed = parseCanvasSnapshot(activeCanvas.bodyMd);
     if (parsed.ok) {
+      isHydratingRef.current = true;
       try {
         loadSnapshot(editor.store, parsed.snapshot as Parameters<typeof loadSnapshot>[1]);
       } catch {
-        // start fresh if snapshot schema differs
+        setLoadError('Could not load saved snapshot schema; started fresh.');
+      } finally {
+        isHydratingRef.current = false;
       }
+    } else if (parsed.error !== 'EMPTY_CANVAS_BODY') {
+      setLoadError(`Snapshot rejected (${parsed.error}).`);
     }
 
     const unlisten = editor.store.listen(
@@ -468,11 +536,20 @@ export default function CanvasStudio({
       { source: 'user', scope: 'document' }
     );
 
+    const handlePageHide = () => flushPendingSave();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') flushPendingSave();
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       unlisten();
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      flushPendingSave();
     };
-  }, [activeCanvas?.id, editorReady]);
+  }, [activeCanvas?.id, editorReady, schedulePersist, flushPendingSave]);
 
   const handleInsertChart = () => {
     const editor = editorRef.current;
@@ -529,7 +606,11 @@ export default function CanvasStudio({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${(activeCanvas?.title || 'triage-canvas').replace(/\s+/g, '-')}.svg`;
+    const safeName = (activeCanvas?.title || 'triage-canvas')
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 80) || 'triage-canvas';
+    a.download = `${safeName}.svg`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -577,38 +658,73 @@ export default function CanvasStudio({
         </div>
 
         <div className="flex-1 overflow-y-auto subtle-scroll p-2 space-y-0.5">
-          {filteredCanvases.map((c) => {
-            const active = c.id === activeCanvas?.id;
-            return (
-              <div
-                key={c.id}
-                onClick={() => setSelectedId(c.id)}
-                className="group px-2.5 py-2 rounded-[6px] flex items-center justify-between gap-2 row-hover cursor-pointer"
-                style={{ backgroundColor: active ? 'var(--t-active)' : 'transparent' }}
-              >
-                <div className="min-w-0">
-                  <div className="text-[13px] truncate" style={{ color: active ? 'var(--t-ink-1)' : 'var(--t-ink-2)' }}>
-                    {c.title}
-                  </div>
-                  <div className="text-[10px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                    v{c.version}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteCanvasNote(c);
-                  }}
-                  className="opacity-0 group-hover:opacity-100 p-1 cursor-pointer"
-                  style={{ color: 'var(--t-ink-3)' }}
-                  title="Delete canvas"
+          {filteredCanvases.length === 0 ? (
+            <div className="px-2.5 py-6 text-center text-xs" style={{ color: 'var(--t-ink-3)' }}>
+              {search.trim() ? `No canvases match "${search.trim()}"` : 'No canvases yet.'}
+            </div>
+          ) : (
+            filteredCanvases.map((c) => {
+              const active = c.id === activeCanvas?.id;
+              const confirming = confirmDeleteId === c.id;
+              return (
+                <div
+                  key={c.id}
+                  className="group px-1.5 py-1 rounded-[6px] flex items-center justify-between gap-1 row-hover"
+                  style={{ backgroundColor: active ? 'var(--t-active)' : 'transparent' }}
                 >
-                  <Trash2 size={12} strokeWidth={1.5} />
-                </button>
-              </div>
-            );
-          })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      flushPendingSave();
+                      setSelectedId(c.id);
+                    }}
+                    className="flex-1 min-w-0 px-1 py-1 text-left cursor-pointer"
+                  >
+                    <div className="text-[13px] truncate" style={{ color: active ? 'var(--t-ink-1)' : 'var(--t-ink-2)' }}>
+                      {c.title}
+                    </div>
+                    <div className="text-[10px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                      v{c.version}
+                    </div>
+                  </button>
+                  {confirming ? (
+                    <div className="flex items-center gap-1 shrink-0 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          onDeleteCanvasNote(c);
+                        }}
+                        className="px-1.5 py-0.5 rounded font-medium cursor-pointer"
+                        style={{ backgroundColor: 'var(--t-danger)', color: '#fff' }}
+                      >
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-1 py-0.5 rounded cursor-pointer"
+                        style={{ color: 'var(--t-ink-3)' }}
+                      >
+                        No
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(c.id)}
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 cursor-pointer"
+                      style={{ color: 'var(--t-ink-3)' }}
+                      title="Delete canvas"
+                      aria-label={`Delete canvas ${c.title}`}
+                    >
+                      <Trash2 size={12} strokeWidth={1.5} />
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
       </aside>
 
@@ -617,27 +733,81 @@ export default function CanvasStudio({
         {activeCanvas ? (
           <>
             <div
-              className="h-10 px-4 flex items-center justify-between gap-2 shrink-0"
+              className="h-10 px-3 md:px-4 flex items-center justify-between gap-2 shrink-0"
               style={{ borderBottom: '1px solid var(--t-line)', backgroundColor: 'var(--t-bg)' }}
             >
+              {/* Mobile canvas switcher (< md) */}
+              <select
+                value={activeCanvas.id}
+                onChange={(e) => {
+                  flushPendingSave();
+                  setSelectedId(e.target.value);
+                }}
+                aria-label="Switch canvas"
+                className="md:hidden h-7 max-w-[130px] px-1.5 rounded-[6px] text-xs"
+                style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+              >
+                {canvasNotes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title}
+                  </option>
+                ))}
+              </select>
+
               <input
                 type="text"
-                value={activeCanvas.title}
-                onChange={(e) => onSaveCanvasNote(activeCanvas, { title: e.target.value })}
-                className="bg-transparent text-xs font-medium focus:outline-none min-w-0 flex-1"
+                value={titleDraft}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setTitleDraft(next);
+                  pendingTitleRef.current = { note: activeCanvas, title: next };
+                  if (titleTimerRef.current) window.clearTimeout(titleTimerRef.current);
+                  titleTimerRef.current = window.setTimeout(() => {
+                    titleTimerRef.current = null;
+                    pendingTitleRef.current = null;
+                    onSaveCanvasNote(activeCanvas, { title: next.trim() || 'Untitled canvas' });
+                  }, 500);
+                }}
+                onBlur={() => flushPendingSave()}
+                className="hidden md:block bg-transparent text-xs font-medium focus:outline-none min-w-0 flex-1"
                 style={{ color: 'var(--t-ink-1)' }}
                 aria-label="Canvas title"
               />
 
               <div className="flex items-center gap-1.5 text-xs shrink-0">
-                {sizeWarning && (
+                {loadError && (
+                  <span className="text-[11px] font-mono-num mr-1" style={{ color: 'var(--t-danger)' }}>
+                    {loadError}
+                  </span>
+                )}
+                {saveState === 'blocked_size' && (
+                  <span
+                    className="flex items-center gap-1 text-[11px] font-mono-num mr-1"
+                    style={{ color: 'var(--t-danger)' }}
+                    title="Canvas exceeds 240 KB sync ceiling (NoteSchema max 250,000 chars). Export SVG or remove embedded images."
+                  >
+                    <AlertTriangle size={12} strokeWidth={1.5} />
+                    <span>Save blocked &gt;240 KB</span>
+                  </span>
+                )}
+                {saveState === 'warn_size' && (
                   <span
                     className="flex items-center gap-1 text-[11px] font-mono-num mr-1"
                     style={{ color: 'var(--t-warn)' }}
-                    title="Canvas snapshot exceeds 1.5 MB; store large raster images in Google Drive instead."
+                    title={`Canvas is ${Math.round(sizeBytes / 1000)} KB (hard sync limit is 240 KB).`}
                   >
                     <AlertTriangle size={12} strokeWidth={1.5} />
-                    <span>&gt;1.5 MB</span>
+                    <span>{Math.round(sizeBytes / 1000)} KB / 240 KB</span>
+                  </span>
+                )}
+                {saveState === 'pending' && (
+                  <span className="hidden sm:inline text-[11px] font-mono-num mr-1" style={{ color: 'var(--t-ink-3)' }}>
+                    Saving…
+                  </span>
+                )}
+                {saveState === 'local_saved' && (
+                  <span className="hidden sm:inline text-[11px] font-mono-num mr-1" style={{ color: 'var(--t-ink-3)' }}>
+                    Saved locally
                   </span>
                 )}
 

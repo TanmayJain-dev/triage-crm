@@ -174,6 +174,28 @@ function atomicWriteFile(tmpDir, targetPath, content) {
  * @param {string} vaultRoot
  * @param {Array<{id: string, title: string, folder?: string, bodyMd?: string, updatedAt?: string, version?: number, deletedAt?: string|null}>} notes
  */
+function isCanvasExportNote(note) {
+  if (note.folder === 'Canvas') return true;
+  const trimmed = String(note.bodyMd ?? '').trimStart();
+  if (!trimmed.startsWith('{') || !trimmed.includes('"__triageCanvas"')) return false;
+  if (trimmed.length > 290_000) return true;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return (
+      Boolean(parsed) &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      parsed.__triageCanvas === 1 &&
+      parsed.version === 1 &&
+      Boolean(parsed.snapshot) &&
+      typeof parsed.snapshot === 'object' &&
+      !Array.isArray(parsed.snapshot)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function exportNotesToVault(vaultRoot, notes) {
   if (!vaultRoot) {
     throw new Error('vaultRoot is required');
@@ -191,12 +213,7 @@ export function exportNotesToVault(vaultRoot, notes) {
   };
 
   for (const note of notes) {
-    const trimmedBody = String(note.bodyMd ?? '').trimStart();
-    const isCanvas =
-      note.folder === 'Canvas' ||
-      trimmedBody.startsWith('{"__triageCanvas":1') ||
-      trimmedBody.startsWith('{ "__triageCanvas": 1');
-    if (note.deletedAt || isCanvas) {
+    if (note.deletedAt || isCanvasExportNote(note)) {
       result.skipped += 1;
       continue;
     }
