@@ -7,9 +7,10 @@ import type {
 } from '@triage/shared';
 
 export interface AuthStatus {
-  mode: 'live' | 'demo' | 'offline';
+  mode: 'checking' | 'live' | 'demo' | 'offline';
   authenticated: boolean;
   registrationOpen: boolean;
+  passwordLoginEnabled?: boolean;
   owner?: string;
   deviceLabel?: string;
 }
@@ -47,11 +48,15 @@ export async function checkApiHealthAndAuth(): Promise<AuthStatus> {
       };
     }
 
-    const errData = (await meRes.json().catch(() => ({}))) as { registrationOpen?: boolean };
+    const errData = (await meRes.json().catch(() => ({}))) as {
+      registrationOpen?: boolean;
+      passwordLoginEnabled?: boolean;
+    };
     return {
       mode: 'live',
       authenticated: false,
       registrationOpen: Boolean(errData.registrationOpen),
+      passwordLoginEnabled: Boolean(errData.passwordLoginEnabled),
     };
   } catch {
     return { mode: 'offline', authenticated: false, registrationOpen: false };

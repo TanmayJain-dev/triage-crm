@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
-import { Fingerprint, KeyRound, ShieldCheck } from 'lucide-react';
+import { Fingerprint, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 
 interface AuthGateProps {
   registrationOpen: boolean;
+  passwordLoginEnabled?: boolean;
   unsyncedCount: number;
   onAuthenticated: () => void;
   onContinueOffline: () => void;
@@ -11,16 +12,51 @@ interface AuthGateProps {
 
 export function AuthGate({
   registrationOpen,
+  passwordLoginEnabled = false,
   unsyncedCount,
   onAuthenticated,
   onContinueOffline,
 }: AuthGateProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [password, setPassword] = useState('');
   const [recoveryCode, setRecoveryCode] = useState('');
   const [bootstrapSecret, setBootstrapSecret] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(!passwordLoginEnabled);
   const [showRecovery, setShowRecovery] = useState(false);
   const [issuedCodes, setIssuedCodes] = useState<string[] | null>(null);
+
+  const handlePasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!password) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/auth/login/password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          password,
+          deviceLabel: navigator.userAgent.slice(0, 60),
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(
+          data.error === 'PASSWORD_LOGIN_DISABLED'
+            ? 'OWNER_PASSWORD is not configured on the server yet.'
+            : 'Incorrect password.'
+        );
+      }
+      setPassword('');
+      onAuthenticated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign-in failed');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handlePasskeyLogin = async () => {
     setBusy(true);
@@ -118,13 +154,15 @@ export function AuthGate({
         <div className="space-y-1.5">
           <div className="flex items-center gap-2 text-xs font-mono-num" style={{ color: 'var(--t-accent-text)' }}>
             <ShieldCheck size={15} strokeWidth={1.5} />
-            <span>Single-user WebAuthn gate</span>
+            <span>Single-user Triage</span>
           </div>
           <h1 className="text-[20px] font-medium tracking-[-0.015em]">Sign in to Triage</h1>
           <p className="text-xs leading-relaxed" style={{ color: 'var(--t-ink-3)' }}>
             {unsyncedCount > 0
               ? `Your ${unsyncedCount} offline outbox edits are safely preserved in strict IndexedDB and will sync after sign-in.`
-              : 'Authenticate with your enrolled passkey on Chrome Linux or Android.'}
+              : passwordLoginEnabled
+                ? 'Enter your owner password. Stays signed in for 30 days on this device.'
+                : 'Sign in with a passkey, recovery code, or set OWNER_PASSWORD in Cloudflare secrets.'}
           </p>
         </div>
 
@@ -152,66 +190,17 @@ export function AuthGate({
           </div>
         ) : (
           <div className="space-y-3">
-            {registrationOpen ? (
-              <div className="space-y-2">
+            {passwordLoginEnabled && (
+              <form onSubmit={(e) => void handlePasswordLogin(e)} className="space-y-2.5">
                 <input
                   type="password"
-                  placeholder="Deployment BOOTSTRAP_SECRET"
-                  value={bootstrapSecret}
-                  onChange={(e) => setBootstrapSecret(e.target.value)}
-                  className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num"
-                  style={{
-                    background: 'var(--t-surface)',
-                    border: '1px solid var(--t-line-strong)',
-                    color: 'var(--t-ink-1)',
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={busy || !bootstrapSecret.trim()}
-                  onClick={() => void handleFirstEnrollment()}
-                  className="w-full h-10 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-40"
-                  style={{ background: 'var(--t-accent)', color: 'var(--t-accent-ink)' }}
-                >
-                  <Fingerprint size={16} strokeWidth={1.5} />
-                  <span>{busy ? 'Enrolling...' : 'Enroll owner passkey (closes registration)'}</span>
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handlePasskeyLogin()}
-                className="w-full h-10 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer"
-                style={{ background: 'var(--t-accent)', color: 'var(--t-accent-ink)' }}
-              >
-                <Fingerprint size={16} strokeWidth={1.5} />
-                <span>{busy ? 'Verifying...' : 'Sign in with passkey'}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setShowRecovery((s) => !s)}
-              className="w-full h-9 rounded-[8px] flex items-center justify-center gap-1.5 text-xs cursor-pointer"
-              style={{
-                border: '1px solid var(--t-line-strong)',
-                background: 'var(--t-surface)',
-                color: 'var(--t-ink-2)',
-              }}
-            >
-              <KeyRound size={14} strokeWidth={1.5} />
-              <span>Use 128-bit recovery code</span>
-            </button>
-
-            {showRecovery && (
-              <form onSubmit={(e) => void handleRecoverySubmit(e)} className="space-y-2 pt-1">
-                <input
-                  type="text"
-                  placeholder="XXXX-XXXX-XXXX-XXXX-..."
-                  value={recoveryCode}
-                  onChange={(e) => setRecoveryCode(e.target.value)}
-                  className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num"
+                  name="password"
+                  autoComplete="current-password"
+                  autoFocus
+                  placeholder="Password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full h-10 px-3 rounded-[8px] text-sm"
                   style={{
                     background: 'var(--t-surface)',
                     border: '1px solid var(--t-line-strong)',
@@ -220,13 +209,114 @@ export function AuthGate({
                 />
                 <button
                   type="submit"
-                  disabled={busy || !recoveryCode.trim()}
-                  className="w-full h-8 rounded-[8px] text-xs font-medium cursor-pointer"
-                  style={{ background: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                  disabled={busy || !password}
+                  className="w-full h-10 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-55"
+                  style={{ background: 'var(--t-accent)', color: 'var(--t-accent-ink)' }}
                 >
-                  Recover session
+                  <Lock size={15} strokeWidth={1.5} />
+                  <span>{busy ? 'Signing in...' : 'Sign in'}</span>
                 </button>
               </form>
+            )}
+
+            {passwordLoginEnabled && (
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((s) => !s)}
+                className="w-full h-7 text-xs cursor-pointer"
+                style={{ color: 'var(--t-ink-3)' }}
+              >
+                {showAdvanced ? 'Hide passkey / recovery options' : 'Use passkey or recovery code instead'}
+              </button>
+            )}
+
+            {showAdvanced && (
+              <div className="space-y-2.5 pt-1" style={{ borderTop: passwordLoginEnabled ? '1px solid var(--t-line)' : 'none' }}>
+                {registrationOpen ? (
+                  <div className="space-y-2">
+                    <input
+                      type="password"
+                      placeholder="Deployment BOOTSTRAP_SECRET"
+                      value={bootstrapSecret}
+                      onChange={(e) => setBootstrapSecret(e.target.value)}
+                      className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num"
+                      style={{
+                        background: 'var(--t-surface)',
+                        border: '1px solid var(--t-line-strong)',
+                        color: 'var(--t-ink-1)',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || !bootstrapSecret.trim()}
+                      onClick={() => void handleFirstEnrollment()}
+                      className="w-full h-9 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-55"
+                      style={{
+                        border: '1px solid var(--t-line-strong)',
+                        background: 'var(--t-surface)',
+                        color: 'var(--t-ink-2)',
+                      }}
+                    >
+                      <Fingerprint size={15} strokeWidth={1.5} />
+                      <span>{busy ? 'Enrolling...' : 'Enroll passkey (optional, Android / USB key)'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handlePasskeyLogin()}
+                    className="w-full h-9 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer"
+                    style={{
+                      border: '1px solid var(--t-line-strong)',
+                      background: 'var(--t-surface)',
+                      color: 'var(--t-ink-2)',
+                    }}
+                  >
+                    <Fingerprint size={15} strokeWidth={1.5} />
+                    <span>{busy ? 'Verifying...' : 'Sign in with passkey'}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowRecovery((s) => !s)}
+                  className="w-full h-9 rounded-[8px] flex items-center justify-center gap-1.5 text-xs cursor-pointer"
+                  style={{
+                    border: '1px solid var(--t-line-strong)',
+                    background: 'var(--t-surface)',
+                    color: 'var(--t-ink-2)',
+                  }}
+                >
+                  <KeyRound size={14} strokeWidth={1.5} />
+                  <span>Use 128-bit recovery code</span>
+                </button>
+
+                {showRecovery && (
+                  <form onSubmit={(e) => void handleRecoverySubmit(e)} className="space-y-2 pt-1">
+                    <input
+                      type="text"
+                      placeholder="XXXX-XXXX-XXXX-XXXX-..."
+                      value={recoveryCode}
+                      onChange={(e) => setRecoveryCode(e.target.value)}
+                      className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num"
+                      style={{
+                        background: 'var(--t-surface)',
+                        border: '1px solid var(--t-line-strong)',
+                        color: 'var(--t-ink-1)',
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !recoveryCode.trim()}
+                      className="w-full h-8 rounded-[8px] text-xs font-medium cursor-pointer"
+                      style={{ background: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                    >
+                      Recover session
+                    </button>
+                  </form>
+                )}
+              </div>
             )}
 
             <button

@@ -162,6 +162,7 @@ authRoutes.get('/me', async (c) => {
       {
         authenticated: false,
         registrationOpen: passkeyCount === 0,
+        passwordLoginEnabled: Boolean(c.env.OWNER_PASSWORD),
         passkeyCount,
         preserveOutbox: true,
       },
@@ -379,6 +380,34 @@ authRoutes.post('/register/verify', async (c) => {
     verified: true,
     recoveryCodes: issuedRecoveryCodes,
   });
+});
+
+authRoutes.post('/login/password', async (c) => {
+  const expected = c.env.OWNER_PASSWORD ?? '';
+  if (!expected) {
+    return c.json({ error: 'PASSWORD_LOGIN_DISABLED' }, 503);
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    password?: string;
+    deviceLabel?: string;
+  };
+  const submitted = typeof body.password === 'string' ? body.password : '';
+
+  if (!submitted || submitted.length > 512) {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return c.json({ error: 'INVALID_PASSWORD' }, 401);
+  }
+
+  const match = await constantTimeEqual(submitted, expected);
+  if (!match) {
+    // 0 ms Worker CPU delay slows naive brute-force bursts
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return c.json({ error: 'INVALID_PASSWORD' }, 401);
+  }
+
+  await issueSessionCookie(c, (body.deviceLabel ?? 'Password login').slice(0, 80));
+  return c.json({ authenticated: true });
 });
 
 authRoutes.post('/login/options', async (c) => {

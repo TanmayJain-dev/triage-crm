@@ -57,8 +57,8 @@ export function App() {
   const [storagePersisted, setStoragePersisted] = useState<boolean>(false);
 
   const [authStatus, setAuthStatus] = useState<AuthStatus>({
-    mode: 'demo',
-    authenticated: true,
+    mode: 'checking',
+    authenticated: false,
     registrationOpen: false,
   });
   const [offlineOverride, setOfflineOverride] = useState<boolean>(false);
@@ -574,10 +574,22 @@ export function App() {
     [items]
   );
 
+  const effectiveMode: 'live' | 'demo' | 'offline' =
+    authStatus.mode === 'checking' ? 'offline' : authStatus.mode;
+
+  if (authStatus.mode === 'checking') {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+        Connecting to Triage...
+      </div>
+    );
+  }
+
   if (authStatus.mode === 'live' && !authStatus.authenticated && !offlineOverride) {
     return (
       <AuthGate
         registrationOpen={authStatus.registrationOpen}
+        passwordLoginEnabled={Boolean(authStatus.passwordLoginEnabled)}
         unsyncedCount={unsyncedCount}
         onAuthenticated={() => {
           setAuthStatus((prev) => ({ ...prev, authenticated: true }));
@@ -638,7 +650,7 @@ export function App() {
           view={view}
           bucketFilter={bucketFilter}
           theme={theme}
-          mode={authStatus.mode}
+          mode={effectiveMode}
           lastSeq={lastSeq}
           unsyncedCount={unsyncedCount}
           attentionCount={attentionCount}
@@ -774,7 +786,7 @@ export function App() {
       {/* Modals & Drawers */}
       <AiConsoleModal
         open={aiModalOpen}
-        mode={authStatus.mode}
+        mode={effectiveMode}
         initialText={aiInitialText}
         onClose={() => setAiModalOpen(false)}
         onCommitLocalPlan={handleCommitAiPlan}
@@ -789,7 +801,7 @@ export function App() {
       <SettingsDrawer
         open={settingsOpen}
         theme={theme}
-        mode={authStatus.mode}
+        mode={effectiveMode}
         lastSeq={lastSeq}
         unsyncedCount={unsyncedCount}
         storagePersisted={storagePersisted}
