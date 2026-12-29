@@ -26,6 +26,7 @@ const VIEW_LABELS: Record<NavView, string> = {
   notes: 'Notes',
   canvas: 'Canvas',
   projects: 'Projects',
+  academics: 'Academics',
 };
 
 const BUCKET_LABELS: Record<Bucket, string> = {

@@ -5,6 +5,7 @@ import {
   FileText,
   FolderKanban,
   GanttChart,
+  GraduationCap,
   Inbox,
   LayoutGrid,
   PenTool,
@@ -78,6 +79,7 @@ const NotesPdfView = lazy(() =>
   import('./components/NotesPdfView.tsx').then((m) => ({ default: m.NotesPdfView }))
 );
 const AiConsoleModal = lazy(() => import('./components/AiConsoleModal.tsx'));
+const AcademicsView = lazy(() => import('./components/AcademicsView.tsx'));
 
 export function App() {
   const [theme, setTheme] = useState<'obsidian' | 'paper'>('obsidian');
@@ -483,6 +485,7 @@ export function App() {
         if (key === 'n') return navigateToView('notes');
         if (key === 'c') return navigateToView('canvas');
         if (key === 'p') return navigateToView('projects');
+        if (key === 's') return navigateToView('academics');
       }
 
       if (key === 'g') {
@@ -1365,6 +1368,7 @@ export function App() {
     if (view === 'notes') return `${markdownNoteCount} notes`;
     if (view === 'canvas') return `${canvasCount} ${canvasCount === 1 ? 'board' : 'boards'}`;
     if (view === 'projects') return `${projects.length} projects`;
+    if (view === 'academics') return 'Semesters & vault';
     if (view === 'attention') return `${attentionCount} waiting`;
     return `${filteredItems.filter((i) => i.status !== 'done').length} open`;
   }, [view, markdownNoteCount, canvasCount, projects.length, attentionCount, filteredItems]);
@@ -1616,6 +1620,20 @@ export function App() {
               </Suspense>
             )}
 
+            {view === 'academics' && (
+              <Suspense
+                fallback={
+                  <div className="p-8 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                    Loading Academics...
+                  </div>
+                }
+              >
+                <AcademicsView
+                  onNotify={(msg, tone) => showToast(msg, tone === 'warn' ? 'info' : tone ?? 'info')}
+                />
+              </Suspense>
+            )}
+
             {view === 'projects' && (
               <ProjectsView
                 projects={projects}
@@ -1706,6 +1724,7 @@ export function App() {
               }}
             >
               {[
+                { label: 'Academics', icon: GraduationCap, onRun: () => navigateToView('academics') },
                 { label: 'Roadmap', icon: GanttChart, onRun: () => navigateToView('roadmap') },
                 { label: 'Canvas', icon: PenTool, onRun: () => navigateToView('canvas') },
                 { label: 'Projects', icon: FolderKanban, onRun: () => navigateToView('projects') },
@@ -1800,7 +1819,11 @@ export function App() {
           className="min-w-[52px] min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px]"
           style={{
             color:
-              mobileMoreOpen || view === 'roadmap' || view === 'canvas' || view === 'projects'
+              mobileMoreOpen ||
+              view === 'academics' ||
+              view === 'roadmap' ||
+              view === 'canvas' ||
+              view === 'projects'
                 ? 'var(--t-ink-1)'
                 : 'var(--t-ink-3)',
           }}

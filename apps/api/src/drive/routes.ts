@@ -105,7 +105,7 @@ async function loadEncryptedToken(
   return { payload, updatedAt };
 }
 
-async function getValidDriveAccessToken(client: Client, env: Env): Promise<string | null> {
+export async function getValidDriveAccessToken(client: Client, env: Env): Promise<string | null> {
   const stored = await loadEncryptedToken(client, env);
   if (!stored) return null;
 
@@ -150,7 +150,7 @@ async function getValidDriveAccessToken(client: Client, env: Env): Promise<strin
   return nextPayload.accessToken;
 }
 
-async function ensureFolderPath(accessToken: string, pathStr: string): Promise<string | null> {
+export async function ensureFolderPath(accessToken: string, pathStr: string): Promise<string | null> {
   const segments = pathStr
     .split('/')
     .map((s) => s.trim())
@@ -505,6 +505,9 @@ driveRoutes.post('/files/upload', requireAuth, async (c) => {
   if (!(fileEntry instanceof File)) {
     return c.json({ error: 'MISSING_FILE' }, 400);
   }
+  if (fileEntry.size > 25 * 1024 * 1024) {
+    return c.json({ error: 'FILE_TOO_LARGE' }, 413);
+  }
 
   let parentFolderId = String(form.get('folderId') ?? '').trim() || null;
   const folderPath = String(form.get('folderPath') ?? '').trim();
@@ -586,6 +589,106 @@ driveRoutes.patch('/files/:id', requireAuth, async (c) => {
     return c.json({ error: 'DRIVE_UPDATE_FAILED', status: res.status }, 502);
   }
   return c.json(await res.json());
+});
+
+driveRoutes.put('/files/:id/content', requireAuth, async (c) => {
+  const fileId = c.req.param('id') ?? '';
+  if (!DRIVE_FILE_ID_RE.test(fileId)) {
+    return c.json({ error: 'INVALID_FILE_ID' }, 400);
+  }
+  const accessToken = await withRequestPgClient(c, (client) =>
+    getValidDriveAccessToken(client, c.env)
+  );
+  if (!accessToken) {
+    return c.json({ error: 'DRIVE_NOT_CONNECTED' }, 401);
+  }
+
+  const contentType = c.req.header('Content-Type') || 'application/octet-stream';
+  const body = await c.req.arrayBuffer();
+  if (body.byteLength > 25 * 1024 * 1024) {
+    return c.json({ error: 'FILE_TOO_LARGE' }, 413);
+  }
+
+  // Overwrites file in-place; Google Drive natively preserves previous revisions!
+  const res = await fetch(
+    `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id,name,mimeType,modifiedTime,size,webViewLink`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': contentType,
+      },
+      body,
+    }
+  );
+  if (!res.ok) {
+    return c.json({ error: 'DRIVE_SAVE_FAILED', status: res.status }, 502);
+  }
+  return c.json(await res.json());
+});
+
+driveRoutes.get('/files/:id/revisions', requireAuth, async (c) => {
+  const fileId = c.req.param('id') ?? '';
+  if (!DRIVE_FILE_ID_RE.test(fileId)) {
+    return c.json({ error: 'INVALID_FILE_ID' }, 400);
+  }
+  const accessToken = await withRequestPgClient(c, (client) =>
+    getValidDriveAccessToken(client, c.env)
+  );
+  if (!accessToken) {
+    return c.json({ error: 'DRIVE_NOT_CONNECTED' }, 401);
+  }
+
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/revisions?fields=revisions(id,modifiedTime,size,mimeType,keepForever,lastModifyingUser(displayName,emailAddress))&pageSize=30`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!res.ok) {
+    return c.json({ error: 'DRIVE_REVISIONS_FAILED', status: res.status }, 502);
+  }
+  const data = (await res.json()) as { revisions?: Array<Record<string, unknown>> };
+  const revisions = (data.revisions ?? []).slice().reverse();
+  return c.json({ revisions });
+});
+
+driveRoutes.post('/files/:id/revisions/:revId/restore', requireAuth, async (c) => {
+  const fileId = c.req.param('id') ?? '';
+  const revId = c.req.param('revId') ?? '';
+  if (!DRIVE_FILE_ID_RE.test(fileId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(revId)) {
+    return c.json({ error: 'INVALID_REVISION_ID' }, 400);
+  }
+  const accessToken = await withRequestPgClient(c, (client) =>
+    getValidDriveAccessToken(client, c.env)
+  );
+  if (!accessToken) {
+    return c.json({ error: 'DRIVE_NOT_CONNECTED' }, 401);
+  }
+
+  const revRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/revisions/${encodeURIComponent(revId)}?alt=media`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!revRes.ok) {
+    return c.json({ error: 'DRIVE_REVISION_FETCH_FAILED', status: revRes.status }, 502);
+  }
+  const mimeType = revRes.headers.get('Content-Type') || 'application/octet-stream';
+  const bytes = await revRes.arrayBuffer();
+
+  const patchRes = await fetch(
+    `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id,name,mimeType,modifiedTime,size`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': mimeType,
+      },
+      body: bytes,
+    }
+  );
+  if (!patchRes.ok) {
+    return c.json({ error: 'DRIVE_RESTORE_FAILED', status: patchRes.status }, 502);
+  }
+  return c.json({ ok: true, file: await patchRes.json() });
 });
 
 driveRoutes.delete('/files/:id', requireAuth, async (c) => {

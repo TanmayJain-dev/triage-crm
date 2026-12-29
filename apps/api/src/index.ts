@@ -15,6 +15,7 @@ import { telegramWebhookRoutes } from './webhooks/telegram.ts';
 import { gmailWebhookRoutes } from './webhooks/gmail.ts';
 import { aiRoutes } from './ai/routes.ts';
 import { driveRoutes } from './drive/routes.ts';
+import { academicsRoutes } from './academics/routes.ts';
 
 const MAX_API_BODY_BYTES = 1_048_576; // 1 MB hard cap before JSON parse
 
@@ -48,7 +49,11 @@ const app = new Hono<AppHonoEnv>();
 
 // Strict security headers + early Content-Length guard on API writes
 app.use('*', async (c, next) => {
-  if (c.req.path.startsWith('/api/') && c.req.method === 'POST') {
+  if (
+    c.req.path.startsWith('/api/') &&
+    c.req.method === 'POST' &&
+    c.req.path !== '/api/drive/files/upload'
+  ) {
     const contentLength = Number(c.req.header('Content-Length') ?? '0');
     if (contentLength > MAX_API_BODY_BYTES) {
       return c.json({ error: 'PAYLOAD_TOO_LARGE' }, 413);
@@ -84,6 +89,7 @@ app.route('/api/webhooks/telegram', telegramWebhookRoutes);
 app.route('/api/webhooks/gmail', gmailWebhookRoutes);
 app.route('/api/ai', aiRoutes);
 app.route('/api/drive', driveRoutes);
+app.route('/api/academics', academicsRoutes);
 
 const syncRoutes = new Hono<AppHonoEnv>();
 syncRoutes.use('*', requireAuth);

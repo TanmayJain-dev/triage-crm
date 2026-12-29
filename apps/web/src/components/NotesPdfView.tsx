@@ -3,6 +3,7 @@ import {
   Download,
   Eye,
   FileText,
+  Maximize2,
   PanelRight,
   Pencil,
   Plus,
@@ -11,6 +12,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { Suspense, lazy } from 'react';
+import type { ViewableDriveFile } from './UniversalFileViewer.tsx';
+
+const UniversalFileViewer = lazy(() => import('./UniversalFileViewer.tsx'));
 import { formatRelativeTime, isCanvasNote } from '@triage/shared';
 import type { Note } from '@triage/shared';
 import { clearDraft, getDraft, getNoteById, saveDraftStrict } from '../db/dexie.ts';
@@ -104,6 +109,8 @@ export function NotesPdfView({
   const [pdfPaneOpen, setPdfPaneOpen] = useState(false);
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   const [pdfFilename, setPdfFilename] = useState<string>('');
+  const [activeDriveFile, setActiveDriveFile] = useState<ViewableDriveFile | null>(null);
+  const [fullViewerFile, setFullViewerFile] = useState<ViewableDriveFile | null>(null);
   const [driveConnected, setDriveConnected] = useState(false);
   const [driveQuery, setDriveQuery] = useState('');
   const [driveFiles, setDriveFiles] = useState<DriveFileSummary[]>([]);
@@ -251,6 +258,7 @@ export function NotesPdfView({
     if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
     setPdfBlobUrl(URL.createObjectURL(file));
     setPdfFilename(file.name);
+    setActiveDriveFile(null);
     setDriveError(null);
   };
 
@@ -563,6 +571,18 @@ export function NotesPdfView({
                   onChange={(e) => handleLocalPdfSelect(e.target.files?.[0])}
                 />
               </label>
+              {activeDriveFile && (
+                <button
+                  type="button"
+                  onClick={() => setFullViewerFile(activeDriveFile)}
+                  className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover cursor-pointer"
+                  style={{ color: 'var(--t-accent)' }}
+                  title="Expand, annotate, or view history"
+                  aria-label="Open in full viewer"
+                >
+                  <Maximize2 size={13} strokeWidth={1.5} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setPdfPaneOpen(false)}
@@ -619,6 +639,14 @@ export function NotesPdfView({
                           }
                           setPdfBlobUrl(getDriveFileContentUrl(f.id));
                           setPdfFilename(f.name);
+                          setActiveDriveFile({
+                            id: f.id,
+                            name: f.name,
+                            mimeType: f.mimeType,
+                            sizeBytes: Number(f.size ?? 0),
+                            modifiedTime: f.modifiedTime,
+                            webViewLink: f.webViewLink,
+                          });
                           setDriveError(null);
                         }}
                         className="w-full px-2.5 py-1.5 text-left truncate row-hover cursor-pointer"
@@ -664,6 +692,12 @@ export function NotesPdfView({
             </label>
           )}
         </aside>
+      )}
+
+      {fullViewerFile && (
+        <Suspense fallback={null}>
+          <UniversalFileViewer file={fullViewerFile} onClose={() => setFullViewerFile(null)} />
+        </Suspense>
       )}
     </div>
   );

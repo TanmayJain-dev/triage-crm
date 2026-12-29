@@ -4,6 +4,7 @@ import {
   FileText,
   FolderKanban,
   GanttChart,
+  GraduationCap,
   Inbox,
   Moon,
   PenTool,
@@ -15,7 +16,7 @@ import {
 import type { Bucket } from '@triage/shared';
 import { SNAP_SPRING, TRIAGE_EASE } from '../lib/motion.ts';
 
-export type NavView = 'today' | 'roadmap' | 'attention' | 'notes' | 'canvas' | 'projects';
+export type NavView = 'today' | 'roadmap' | 'attention' | 'notes' | 'canvas' | 'projects' | 'academics';
 
 interface SidebarProps {
   view: NavView;
@@ -75,6 +76,7 @@ export function Sidebar({
       accentBadge: attentionCount > 0,
     },
     { id: 'notes', label: 'Notes', icon: FileText },
+    { id: 'academics', label: 'Academics', icon: GraduationCap },
     {
       id: 'canvas',
       label: 'Canvas',

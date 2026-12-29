@@ -1,0 +1,370 @@
+/**
+ * Typed frontend client for Triage Academics, Drive overwrite/revisions,
+ * EduMarshal attendance, GGSIPU ExamWeb results, and hybrid RAG Drive search.
+ */
+
+export interface SemesterConfig {
+  id: string;
+  label: string;
+  subtitle?: string;
+  subjects: string[];
+}
+
+export interface AcademicsConfig {
+  rootFolder: string;
+  resourceCategories: string[];
+  semesters: SemesterConfig[];
+}
+
+export interface PortalStatus {
+  edumarshal: { configured: boolean; username: string | null };
+  examweb: { configured: boolean; username: string | null };
+  geminiConfigured: boolean;
+}
+
+export interface AttendanceSubject {
+  id: string;
+  name: string;
+  code: string;
+  present: number;
+  total: number;
+  absent: number;
+  percentage: number;
+  status: 'safe' | 'warning' | 'critical';
+  canSkip: number;
+  mustAttend: number;
+}
+
+export interface AttendanceData {
+  roll: string;
+  overall: {
+    present: number;
+    total: number;
+    absent: number;
+    percentage: number;
+    canSkip: number;
+    mustAttend: number;
+  };
+  subjects: AttendanceSubject[];
+  updatedAt: string;
+  cached?: boolean;
+}
+
+export interface ExamResultSubject {
+  paperCode: string;
+  paperTitle: string;
+  credits: number | null;
+  internal: string;
+  external: string;
+  total: number | null;
+  grade: string | null;
+  gradePoint: number | null;
+  examSession: string;
+  declaredDate: string;
+  passed: boolean | null;
+}
+
+export interface ExamResultsData {
+  student: {
+    rollNumber: string;
+    name: string;
+    programme: string;
+    institution: string;
+    batch: string;
+  };
+  overall: {
+    totalCredits: number;
+    cgpa: number | null;
+  };
+  semesters: Array<{
+    semester: number;
+    credits: number;
+    sgpa: number | null;
+    subjects: ExamResultSubject[];
+  }>;
+  updatedAt: string;
+}
+
+export interface RagSearchResult {
+  fileId: string;
+  name: string;
+  folderPath: string;
+  mimeType: string;
+  sizeBytes: number;
+  summary: string;
+  topics: string[];
+  courseCode: string | null;
+  docType: string;
+  snippet: string;
+  score: number;
+}
+
+export interface DriveRevision {
+  id: string;
+  modifiedTime: string;
+  size?: string;
+  mimeType?: string;
+  keepForever?: boolean;
+  lastModifyingUser?: { displayName?: string; emailAddress?: string };
+}
+
+export async function getAcademicsConfig(): Promise<AcademicsConfig | null> {
+  try {
+    const res = await fetch('/api/academics/config', { credentials: 'include' });
+    if (!res.ok) return null;
+    return (await res.json()) as AcademicsConfig;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAcademicsConfig(config: AcademicsConfig): Promise<boolean> {
+  try {
+    const res = await fetch('/api/academics/config', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureDriveFolder(
+  path: string
+): Promise<{ ok: boolean; folderId?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/academics/folders/ensure', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { folderId?: string; error?: string };
+    if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+    return { ok: true, folderId: data.folderId };
+  } catch {
+    return { ok: false, error: 'OFFLINE' };
+  }
+}
+
+export async function getPortalStatus(): Promise<PortalStatus | null> {
+  try {
+    const res = await fetch('/api/academics/portals/status', { credentials: 'include' });
+    if (!res.ok) return null;
+    return (await res.json()) as PortalStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function savePortalCredentials(
+  portal: 'edumarshal' | 'examweb',
+  username: string,
+  password: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/academics/portals/${portal}/credentials`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'OFFLINE' };
+  }
+}
+
+export async function clearPortalCredentials(portal: 'edumarshal' | 'examweb'): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/academics/portals/${portal}/credentials`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchAttendance(
+  refresh = false
+): Promise<{ ok: boolean; data?: AttendanceData; error?: string }> {
+  try {
+    const res = await fetch(`/api/academics/attendance${refresh ? '?refresh=1' : ''}`, {
+      credentials: 'include',
+    });
+    const body = (await res.json().catch(() => ({}))) as AttendanceData & { error?: string };
+    if (!res.ok) return { ok: false, error: body.error ?? `HTTP ${res.status}` };
+    return { ok: true, data: body };
+  } catch {
+    return { ok: false, error: 'OFFLINE' };
+  }
+}
+
+export async function fetchCachedResults(): Promise<ExamResultsData | null> {
+  try {
+    const res = await fetch('/api/academics/results', { credentials: 'include' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { result: ExamResultsData | null };
+    return data.result;
+  } catch {
+    return null;
+  }
+}
+
+export async function startExamWebCaptcha(): Promise<{
+  ok: boolean;
+  captchaDataUrl?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/academics/examweb/captcha', {
+      method: 'POST',
+      credentials: 'include',
+    });
+    const data = (await res.json().catch(() => ({}))) as { captchaDataUrl?: string; error?: string };
+    if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+    return { ok: true, captchaDataUrl: data.captchaDataUrl };
+  } catch {
+    return { ok: false, error: 'OFFLINE' };
+  }
+}
+
+export async function submitExamWebCaptcha(input: {
+  captcha: string;
+  username?: string;
+  password?: string;
+}): Promise<{ ok: boolean; result?: ExamResultsData; error?: string }> {
+  try {
+    const res = await fetch('/api/academics/examweb/fetch', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const data = (await res.json().catch(() => ({}))) as { result?: ExamResultsData; error?: string };
+    if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+    return { ok: true, result: data.result };
+  } catch {
+    return { ok: false, error: 'OFFLINE' };
+  }
+}
+
+export async function indexDriveFile(input: {
+  fileId: string;
+  name: string;
+  folderPath: string;
+  mimeType: string;
+  sizeBytes: number;
+  modifiedTime?: string | null;
+}): Promise<{ ok: boolean; summary?: string; ocrPending?: boolean; reason?: string }> {
+  try {
+    const res = await fetch('/api/academics/index-file', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
+    return (await res.json()) as {
+      ok: boolean;
+      summary?: string;
+      ocrPending?: boolean;
+      reason?: string;
+    };
+  } catch {
+    return { ok: false, reason: 'OFFLINE' };
+  }
+}
+
+export async function searchAcademicsRag(query: string): Promise<RagSearchResult[]> {
+  try {
+    const res = await fetch(`/api/academics/search?q=${encodeURIComponent(query)}`, {
+      credentials: 'include',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { results?: RagSearchResult[] };
+    return data.results ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getIndexStats(): Promise<{
+  totalIndexed: number;
+  ocrIndexed: number;
+  geminiConfigured: boolean;
+} | null> {
+  try {
+    const res = await fetch('/api/academics/index-stats', { credentials: 'include' });
+    if (!res.ok) return null;
+    return (await res.json()) as {
+      totalIndexed: number;
+      ocrIndexed: number;
+      geminiConfigured: boolean;
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function overwriteDriveFileContent(
+  fileId: string,
+  data: Blob | ArrayBuffer | string,
+  mimeType: string
+): Promise<{ ok: boolean; modifiedTime?: string; size?: string; error?: string }> {
+  try {
+    const res = await fetch(`/api/drive/files/${encodeURIComponent(fileId)}/content`, {
+      method: 'PUT',
+      credentials: 'include',
+      headers: { 'Content-Type': mimeType },
+      body: data,
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      modifiedTime?: string;
+      size?: string;
+      error?: string;
+    };
+    if (!res.ok) return { ok: false, error: json.error ?? `HTTP ${res.status}` };
+    return { ok: true, modifiedTime: json.modifiedTime, size: json.size };
+  } catch {
+    return { ok: false, error: 'OFFLINE' };
+  }
+}
+
+export async function listDriveRevisions(fileId: string): Promise<DriveRevision[]> {
+  try {
+    const res = await fetch(`/api/drive/files/${encodeURIComponent(fileId)}/revisions`, {
+      credentials: 'include',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { revisions?: DriveRevision[] };
+    return data.revisions ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function restoreDriveRevision(
+  fileId: string,
+  revId: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(
+      `/api/drive/files/${encodeURIComponent(fileId)}/revisions/${encodeURIComponent(revId)}/restore`,
+      { method: 'POST', credentials: 'include' }
+    );
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'OFFLINE' };
+  }
+}
