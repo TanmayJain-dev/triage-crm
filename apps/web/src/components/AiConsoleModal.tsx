@@ -5,7 +5,7 @@ import { ProposalPlanSchema } from '@triage/shared';
 import type { ProposalPlan } from '@triage/shared';
 import { apiExecuteProposal, apiPreviewAi, apiProposeAi } from '../lib/api.ts';
 
-interface AiConsoleModalProps {
+export interface AiConsoleModalProps {
   open: boolean;
   mode: 'live' | 'demo' | 'offline';
   initialText: string;
@@ -50,7 +50,7 @@ export function AiConsoleModal({
 
   useEffect(() => {
     if (!open || !rawText.trim()) return;
-    // CRITICAL PRIVACY FIX: reset confirmation whenever editable text or prompt changes
+    // Reset confirmation whenever editable text or prompt changes
     setConfirmedPublic(false);
     setPreviewHash('');
     let active = true;
@@ -78,9 +78,8 @@ export function AiConsoleModal({
       return;
     }
 
-    // Local deterministic demo plan validated strictly against ProposalPlanSchema
     const fallbackPlan = ProposalPlanSchema.parse({
-      summary: 'Parsed MAIT notice into a deadline item, queued calendar event, and Obsidian note.',
+      summary: 'Parsed notice into a deadline item, queued calendar event, and companion note.',
       confidence: 0.94,
       operations: [
         {
@@ -133,7 +132,6 @@ export function AiConsoleModal({
         setStage('proposed');
         return;
       }
-      // Server executed atomically — tell parent to sync canonical state instead of double-creating!
       await onCommitLocalPlan(plan, proposalId);
       onClose();
       return;
@@ -149,39 +147,40 @@ export function AiConsoleModal({
           initial={prefersReducedMotion ? false : { opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.14 }}
+          transition={{ duration: 0.12 }}
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: 'rgba(5, 5, 6, 0.56)' }}
+          style={{ backgroundColor: 'var(--t-overlay)' }}
           onClick={onClose}
         >
           <motion.div
-            initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.98, y: 6 }}
+            initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.985, y: 6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.98, y: 4 }}
-            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            exit={{ opacity: 0, scale: 0.985, y: 4 }}
+            transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
             onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Opt-in AI proposal console"
-            className="w-full max-w-[600px] glass-console glass-console-enhanced rounded-[14px] overflow-hidden"
-            style={{ border: '1px solid rgba(255,255,255,0.16)', color: '#f4f2ed' }}
+            className="w-full max-w-[600px] rounded-[12px] overflow-hidden"
+            style={{
+              backgroundColor: 'var(--t-elevated)',
+              border: '1px solid var(--t-line-strong)',
+              boxShadow: 'var(--t-shadow-modal)',
+            }}
           >
             <div
               className="px-5 py-3 flex items-center justify-between"
-              style={{ borderBottom: '1px solid rgba(255,255,255,0.09)' }}
+              style={{ borderBottom: '1px solid var(--t-line)' }}
             >
               <div className="flex items-center gap-2 text-[13px] font-medium">
-                <Terminal size={15} strokeWidth={1.5} style={{ color: '#e6c280' }} />
+                <Terminal size={14} strokeWidth={1.5} style={{ color: 'var(--t-ink-2)' }} />
                 <span>Opt-in AI proposal console</span>
-                <span className="text-xs font-mono-num" style={{ color: '#949087' }}>
+                <span className="text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
                   {providerLabel}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={onClose}
-                className="p-1 rounded-[6px] cursor-pointer"
-                style={{ color: '#b8b4aa' }}
+                className="p-1 rounded row-hover cursor-pointer"
+                style={{ color: 'var(--t-ink-3)' }}
                 aria-label="Close AI console"
               >
                 <X size={15} strokeWidth={1.5} />
@@ -191,14 +190,13 @@ export function AiConsoleModal({
             {stage === 'preview' && (
               <div className="px-5 py-4 space-y-4">
                 <div
-                  className="rounded-[8px] p-3 flex items-start gap-2.5 text-xs leading-relaxed"
+                  className="rounded-[7px] p-3 flex items-start gap-2.5 text-xs leading-relaxed"
                   style={{
-                    backgroundColor: 'rgba(230, 194, 128, 0.11)',
-                    border: '1px solid rgba(230, 194, 128, 0.28)',
-                    color: '#f0d49e',
+                    backgroundColor: 'var(--t-surface)',
+                    color: 'var(--t-ink-2)',
                   }}
                 >
-                  <ShieldAlert size={15} strokeWidth={1.5} className="mt-0.5 shrink-0" />
+                  <ShieldAlert size={15} strokeWidth={1.5} className="mt-0.5 shrink-0" style={{ color: 'var(--t-warn)' }} />
                   <span>
                     AI never auto-runs. Free hosted models may log or review prompts — only confirm
                     for public university notices or redacted text. Never send private contacts or
@@ -207,56 +205,54 @@ export function AiConsoleModal({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs block" style={{ color: '#949087' }}>
+                  <label className="text-xs block" style={{ color: 'var(--t-ink-3)' }}>
                     Source text (editable &amp; redactable before sending)
                   </label>
                   <textarea
                     value={rawText}
                     onChange={(e) => setRawText(e.target.value)}
                     rows={3}
-                    className="w-full rounded-[8px] p-3 text-[13px] leading-relaxed focus:outline-none"
+                    className="w-full rounded-[7px] p-3 text-[13px] leading-relaxed focus:outline-none"
                     style={{
-                      backgroundColor: 'rgba(255,255,255,0.05)',
-                      border: '1px solid rgba(255,255,255,0.12)',
-                      color: '#eae7df',
+                      backgroundColor: 'var(--t-surface)',
+                      color: 'var(--t-ink-1)',
                     }}
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs block" style={{ color: '#949087' }}>
+                  <label className="text-xs block" style={{ color: 'var(--t-ink-3)' }}>
                     Instruction
                   </label>
                   <input
                     type="text"
                     value={userPrompt}
                     onChange={(e) => setUserPrompt(e.target.value)}
-                    className="w-full h-9 px-3 rounded-[8px] text-[13px] focus:outline-none"
+                    className="w-full h-9 px-3 rounded-[7px] text-[13px] focus:outline-none"
                     style={{
-                      backgroundColor: 'rgba(255,255,255,0.05)',
-                      border: '1px solid rgba(255,255,255,0.12)',
-                      color: '#eae7df',
+                      backgroundColor: 'var(--t-surface)',
+                      color: 'var(--t-ink-1)',
                     }}
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="text-xs font-mono-num" style={{ color: '#949087' }}>
+                  <div className="text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
                     Exact outbound payload preview
                   </div>
                   <pre
-                    className="rounded-[8px] p-3 text-[11px] font-mono-num max-h-28 overflow-y-auto whitespace-pre-wrap m-0"
+                    className="rounded-[7px] p-3 text-[11px] font-mono-num max-h-28 overflow-y-auto subtle-scroll whitespace-pre-wrap m-0"
                     style={{
-                      backgroundColor: 'rgba(0,0,0,0.34)',
-                      border: '1px solid rgba(255,255,255,0.08)',
-                      color: '#b8b4aa',
+                      backgroundColor: 'var(--t-bg)',
+                      border: '1px solid var(--t-line)',
+                      color: 'var(--t-ink-2)',
                     }}
                   >
                     {outboundPreview || 'Preparing preview...'}
                   </pre>
                 </div>
 
-                <label className="flex items-start gap-2.5 text-xs cursor-pointer" style={{ color: '#eae7df' }}>
+                <label className="flex items-start gap-2.5 text-xs cursor-pointer" style={{ color: 'var(--t-ink-1)' }}>
                   <input
                     type="checkbox"
                     checked={confirmedPublic}
@@ -273,24 +269,24 @@ export function AiConsoleModal({
 
             {stage !== 'preview' && plan && (
               <div className="px-5 py-4 space-y-3 font-mono-num text-xs">
-                <div className="flex items-center justify-between" style={{ color: '#b8b4aa' }}>
+                <div className="flex items-center justify-between gap-2" style={{ color: 'var(--t-ink-2)' }}>
                   <span>{plan.summary}</span>
-                  <span style={{ color: '#50cc95' }}>
+                  <span style={{ color: 'var(--t-ok)' }}>
                     confidence {plan.confidence.toFixed(2)}
                   </span>
                 </div>
 
-                <div className="space-y-2.5 pt-2" style={{ borderTop: '1px solid rgba(255,255,255,0.09)' }}>
+                <div className="space-y-2.5 pt-2" style={{ borderTop: '1px solid var(--t-line)' }}>
                   {plan.operations.map((op, idx) => {
                     const done = completedSteps > idx;
                     return (
                       <div key={idx} className="flex items-start gap-2.5">
-                        <span className="mt-0.5 shrink-0" style={{ color: done ? '#50cc95' : '#e6c280' }}>
+                        <span className="mt-0.5 shrink-0" style={{ color: done ? 'var(--t-ok)' : 'var(--t-ink-3)' }}>
                           {done ? <Check size={14} strokeWidth={1.75} /> : <ChevronRight size={14} strokeWidth={1.5} />}
                         </span>
                         <div className="min-w-0 flex-1">
-                          <div style={{ color: '#f4f2ed' }}>{op.tool}</div>
-                          <div style={{ color: '#949087' }}>
+                          <div style={{ color: 'var(--t-ink-1)' }}>{op.tool}</div>
+                          <div style={{ color: 'var(--t-ink-3)' }}>
                             {'title' in op ? op.title : 'question' in op ? op.question : op.itemId}
                             {'reason' in op ? ` · ${op.reason}` : ''}
                           </div>
@@ -299,42 +295,40 @@ export function AiConsoleModal({
                     );
                   })}
                 </div>
+
+                {execError && (
+                  <div className="text-xs" style={{ color: 'var(--t-danger)' }}>
+                    {execError}
+                  </div>
+                )}
               </div>
             )}
 
             <div
               className="px-5 py-3 flex items-center justify-between gap-3"
-              style={{
-                backgroundColor: 'var(--t-console-foot)',
-                borderTop: '1px solid rgba(255,255,255,0.09)',
-              }}
+              style={{ borderTop: '1px solid var(--t-line)' }}
             >
-              <div className="text-xs font-mono-num" style={{ color: execError ? '#e0706a' : '#949087' }}>
-                {execError
-                  ? execError
-                  : stage === 'preview'
-                    ? '0 bytes sent until confirmed'
-                    : 'Zod schema valid · 0 attendees · 0 deletes'}
+              <div className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                {stage === 'preview'
+                  ? '0 bytes sent until confirmed'
+                  : 'Zod schema valid · 0 attendees · 0 deletes'}
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="h-8 px-3 rounded-[8px] text-xs cursor-pointer"
-                  style={{ border: '1px solid rgba(255,255,255,0.16)', color: '#b8b4aa' }}
+                  className="h-8 px-3 rounded-[7px] text-xs row-hover cursor-pointer"
+                  style={{ color: 'var(--t-ink-2)' }}
                 >
                   Dismiss
                 </button>
                 {stage === 'preview' ? (
                   <button
                     type="button"
-                    disabled={!confirmedPublic || !previewHash || !rawText.trim()}
+                    disabled={!confirmedPublic || !rawText.trim() || !previewHash}
                     onClick={() => void handleGenerateProposal()}
-                    className="h-8 px-3.5 rounded-[8px] text-xs font-medium ease-triage transition-opacity disabled:opacity-40 cursor-pointer"
-                    style={{
-                      backgroundColor: '#e6c280',
-                      color: '#0c0a06',
-                    }}
+                    className="h-8 px-3.5 rounded-[7px] text-xs font-medium disabled:opacity-45 cursor-pointer"
+                    style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
                   >
                     Generate proposal
                   </button>
@@ -343,11 +337,8 @@ export function AiConsoleModal({
                     type="button"
                     disabled={stage === 'executing'}
                     onClick={() => void handleApprovePlan()}
-                    className="h-8 px-3.5 rounded-[8px] text-xs font-medium ease-triage transition-opacity disabled:opacity-50 cursor-pointer"
-                    style={{
-                      backgroundColor: '#e6c280',
-                      color: '#0c0a06',
-                    }}
+                    className="h-8 px-3.5 rounded-[7px] text-xs font-medium disabled:opacity-50 cursor-pointer"
+                    style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
                   >
                     {stage === 'executing'
                       ? 'Executing...'
@@ -362,3 +353,5 @@ export function AiConsoleModal({
     </AnimatePresence>
   );
 }
+
+export default AiConsoleModal;

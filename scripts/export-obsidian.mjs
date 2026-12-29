@@ -191,7 +191,12 @@ export function exportNotesToVault(vaultRoot, notes) {
   };
 
   for (const note of notes) {
-    if (note.deletedAt) {
+    const trimmedBody = String(note.bodyMd ?? '').trimStart();
+    const isCanvas =
+      note.folder === 'Canvas' ||
+      trimmedBody.startsWith('{"__triageCanvas":1') ||
+      trimmedBody.startsWith('{ "__triageCanvas": 1');
+    if (note.deletedAt || isCanvas) {
       result.skipped += 1;
       continue;
     }

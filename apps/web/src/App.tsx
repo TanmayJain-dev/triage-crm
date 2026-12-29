@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { newId } from '@triage/shared';
-import type { Bucket, Item, ItemKind, Note, Project, ProposalPlan } from '@triage/shared';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CANVAS_FOLDER, isCanvasNote, newId, serializeCanvasSnapshot } from '@triage/shared';
+import type { Bucket, Capture, Item, ItemKind, ItemStatus, Note, Project, ProposalPlan } from '@triage/shared';
 import {
   applyDeltaChangesWithOverlay,
   applyPushResults,
@@ -25,29 +25,39 @@ import {
   checkApiHealthAndAuth,
 } from './lib/api.ts';
 import type { AuthStatus } from './lib/api.ts';
-import { clearSampleData, loadSampleData, seedDemoDataIfEmpty } from './lib/seed.ts';
+import { SEED_PROJECTS, clearSampleData, seedDemoDataIfEmpty } from './lib/seed.ts';
 import { Sidebar } from './components/Sidebar.tsx';
 import type { NavView } from './components/Sidebar.tsx';
 import { Header } from './components/Header.tsx';
-import { TimelineView } from './components/TimelineView.tsx';
+import { TodayView } from './components/TodayView.tsx';
+import { RoadmapView } from './components/RoadmapView.tsx';
 import { AttentionView } from './components/AttentionView.tsx';
-import { NotesPdfView } from './components/NotesPdfView.tsx';
 import { ProjectsView } from './components/ProjectsView.tsx';
 import { InspectorPane } from './components/InspectorPane.tsx';
-import { AiConsoleModal } from './components/AiConsoleModal.tsx';
+import { CommandPalette } from './components/CommandPalette.tsx';
 import { CaptureSheet } from './components/CaptureSheet.tsx';
 import { MobileAgenda } from './components/MobileAgenda.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
 import { SettingsDrawer } from './components/SettingsDrawer.tsx';
 
+// Code-split heavy tabs & modals so initial bundle stays lean on i3-3217U
+const CanvasStudio = lazy(() => import('./components/CanvasStudio.tsx'));
+const NotesPdfView = lazy(() =>
+  import('./components/NotesPdfView.tsx').then((m) => ({ default: m.NotesPdfView }))
+);
+const AiConsoleModal = lazy(() => import('./components/AiConsoleModal.tsx'));
+
 export function App() {
   const [theme, setTheme] = useState<'obsidian' | 'paper'>('obsidian');
-  const [view, setView] = useState<NavView>('timeline');
+  const [view, setView] = useState<NavView>('today');
   const [bucketFilter, setBucketFilter] = useState<'all' | Bucket>('all');
   const [items, setItems] = useState<Item[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [captures, setCaptures] = useState<Capture[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const [activeCanvasId, setActiveCanvasId] = useState<string | null>(null);
   const [lastSeq, setLastSeqState] = useState<number>(0);
   const [unsyncedCount, setUnsyncedCount] = useState<number>(0);
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -55,6 +65,10 @@ export function App() {
   );
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [storagePersisted, setStoragePersisted] = useState<boolean>(false);
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
 
   const [authStatus, setAuthStatus] = useState<AuthStatus>({
     mode: 'checking',
@@ -64,6 +78,7 @@ export function App() {
   const [offlineOverride, setOfflineOverride] = useState<boolean>(false);
   const syncInFlightRef = useRef<boolean>(false);
 
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [aiModalOpen, setAiModalOpen] = useState<boolean>(false);
   const [aiInitialText, setAiInitialText] = useState<string>('');
   const [captureOpen, setCaptureOpen] = useState<boolean>(false);
@@ -80,10 +95,11 @@ export function App() {
   }, [theme]);
 
   const reloadLocalState = useCallback(async () => {
-    const [allItems, allNotes, allProjects, seq, pending] = await Promise.all([
+    const [allItems, allNotes, allProjects, allCaptures, seq, pending] = await Promise.all([
       db.items.toArray(),
       db.notes.toArray(),
       db.projects.toArray(),
+      db.captures.toArray(),
       getLastSeq(),
       getUnsyncedCount(),
     ]);
@@ -91,6 +107,7 @@ export function App() {
     setItems(activeItems);
     setNotes(allNotes.filter((n) => !n.deletedAt));
     setProjects(allProjects.filter((p) => !p.deletedAt));
+    setCaptures(allCaptures.filter((c) => !c.deletedAt));
     setLastSeqState(seq);
     setUnsyncedCount(pending);
     setSelectedId((prev) =>
@@ -119,7 +136,6 @@ export function App() {
           batch.map(({ inFlight: _i, attempts: _a, lastError: _e, ...op }) => op)
         );
         if (pushRes.status === 401) {
-          // NEVER wipe outbox on 401 — unfreeze and prompt re-auth
           await unfreezeOutbox(
             batch.map((b) => b.opId),
             'Session expired'
@@ -141,7 +157,6 @@ export function App() {
         }
       }
 
-      // First-run live client (cursor === 0) pulls full snapshot instead of skipping history
       let cursor = await getLastSeq();
       if (cursor === 0) {
         const snap = await apiGetSnapshot();
@@ -152,7 +167,6 @@ export function App() {
         }
       }
 
-      // Paginated delta pull bounded by highWater
       let highWater: number | undefined;
       for (let page = 0; page < 10; page++) {
         const pullRes = await apiPullChanges(cursor, 100, highWater);
@@ -161,7 +175,6 @@ export function App() {
           return;
         }
         if (pullRes.status === 410) {
-          // Cursor lagged GC watermark -> hydrate full snapshot while preserving local outbox
           const snap = await apiGetSnapshot();
           if (snap) {
             await hydrateFromSnapshot(snap.entities, snap.highWaterSeq);
@@ -194,8 +207,6 @@ export function App() {
       const status = await checkApiHealthAndAuth();
       if (active) setAuthStatus(status);
 
-      // CRITICAL FIX: ONLY seed sample demo data when intentionally unconfigured (`mode === 'demo'`).
-      // Never write fake lastSeq or seed demo data over a live or temporarily offline backend!
       if (status.mode === 'demo') {
         await seedDemoDataIfEmpty();
       }
@@ -206,6 +217,12 @@ export function App() {
       active = false;
     };
   }, [reloadLocalState]);
+
+  useEffect(() => {
+    if (authStatus.mode === 'live' && authStatus.authenticated) {
+      void syncWithServer();
+    }
+  }, [authStatus.mode, authStatus.authenticated, syncWithServer]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -220,13 +237,25 @@ export function App() {
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setAiModalOpen(true);
+        setPaletteOpen((o) => !o);
       } else if (e.key === 'Escape') {
+        setPaletteOpen(false);
         setAiModalOpen(false);
         setCaptureOpen(false);
         setSettingsOpen(false);
+        setInspectorOpen(false);
+      } else if (!inInput && !e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'i') {
+        setInspectorOpen((o) => !o);
       }
     };
 
@@ -242,7 +271,7 @@ export function App() {
     };
   }, [syncWithServer, reloadLocalState]);
 
-  // CRUD actions wired through Dexie strict outbox
+  // ---------- Item CRUD ----------
   const handleCreateItem = async (input: {
     title: string;
     bodyMd: string;
@@ -260,7 +289,7 @@ export function App() {
       {
         bucket: input.bucket,
         kind: input.kind,
-        status: 'inbox',
+        status: 'todo',
         title: input.title,
         bodyMd: input.bodyMd,
         projectId: null,
@@ -278,6 +307,18 @@ export function App() {
     await reloadLocalState();
     setSelectedId(id);
     void syncWithServer();
+  };
+
+  const handleQuickAddToday = async (title: string) => {
+    const todayDue = `${new Date().toISOString().slice(0, 10)}T23:59:00+05:30`;
+    await handleCreateItem({
+      title,
+      bodyMd: '',
+      bucket: bucketFilter === 'all' ? 'academic' : bucketFilter,
+      kind: 'task',
+      dueAt: todayDue,
+      isMilestone: false,
+    });
   };
 
   const handleUpdateItem = async (item: Item, patch: Partial<Item>) => {
@@ -301,19 +342,37 @@ export function App() {
     await handleUpdateItem(item, { dueAt: nextDue, startAt: nextStart });
   };
 
+  const handleQuickPasteCapture = async (rawText: string) => {
+    const id = newId();
+    await mutateLocalEntity(
+      'capture',
+      id,
+      'upsert',
+      {
+        channel: 'paste',
+        rawText,
+        userPrompt: null,
+        sourceUrl: null,
+        attachmentIds: [],
+        triageState: 'inbox',
+        externalId: null,
+      },
+      0
+    );
+    await reloadLocalState();
+    void syncWithServer();
+  };
+
   const handleResolveConflict = async (
     conflictItem: Item,
     resolution: 'keep_server' | 'apply_mine' | 'keep_both'
   ) => {
-    // CRITICAL FIX: Single authoritative resolution!
-    // In live mode, let the server resolve and pull canonical state (never double-resolve locally).
     if (authStatus.mode === 'live' && authStatus.authenticated) {
       const ok = await apiResolveConflict(conflictItem.id, resolution);
-      if (!ok) {
+      if (ok) {
+        await syncWithServer();
         return;
       }
-      await syncWithServer();
-      return;
     }
 
     const details = conflictItem.conflictDetails;
@@ -343,10 +402,11 @@ export function App() {
 
     await mutateLocalEntity('item', conflictItem.id, 'upsert', { status: 'done' }, conflictItem.version);
     await reloadLocalState();
+    void syncWithServer();
   };
 
   const handleSimulateConflict = async () => {
-    const targetNote = notes[0];
+    const targetNote = notes.find((n) => !isCanvasNote(n));
     const conflictId = newId();
     await mutateLocalEntity(
       'item',
@@ -376,7 +436,7 @@ export function App() {
             bodyMd: targetNote?.bodyMd ?? 'Server version body',
           },
           localPatch: {
-            bodyMd: `${targetNote?.bodyMd ?? ''}\n\n[Phone offline edit]: Added Unit 3 planar graph theorem checklist.`,
+            bodyMd: `${targetNote?.bodyMd ?? ''}\n\n[Phone offline edit]: Added Unit 3 planar graph checklist.`,
           },
           baseVersion: targetNote?.version ?? 1,
         },
@@ -387,13 +447,14 @@ export function App() {
     setView('attention');
   };
 
+  // ---------- Notes & Canvas CRUD ----------
   const handleSaveNote = async (note: Note, patch: Partial<Note>) => {
     await mutateLocalEntity('note', note.id, 'upsert', patch as Record<string, unknown>, note.version);
     await reloadLocalState();
     void syncWithServer();
   };
 
-  const handleCreateNote = async (title: string, folder: string) => {
+  const handleCreateNote = async (title: string, folder: string): Promise<string> => {
     const id = newId();
     await mutateLocalEntity(
       'note',
@@ -411,14 +472,119 @@ export function App() {
     );
     await reloadLocalState();
     void syncWithServer();
+    return id;
   };
 
+  const handleCreateCanvas = async (title: string): Promise<string> => {
+    const id = newId();
+    const { bodyMd } = serializeCanvasSnapshot({});
+    await mutateLocalEntity(
+      'note',
+      id,
+      'upsert',
+      {
+        title,
+        folder: CANVAS_FOLDER,
+        bodyMd,
+        linkedItemId: null,
+        linkedProjectId: null,
+        triageHash: null,
+      },
+      0
+    );
+    await reloadLocalState();
+    void syncWithServer();
+    return id;
+  };
+
+  const handleDeleteNote = async (note: Note) => {
+    await mutateLocalEntity('note', note.id, 'delete', {}, note.version);
+    await reloadLocalState();
+    void syncWithServer();
+  };
+
+  // ---------- Projects CRUD & Onboarding ----------
+  const handleCreateProject = async (input: {
+    name: string;
+    domain: Project['domain'];
+    repoUrl: string | null;
+    liveUrl: string | null;
+    status: Project['status'];
+  }) => {
+    const id = newId();
+    const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || id.slice(0, 8);
+    await mutateLocalEntity(
+      'project',
+      id,
+      'upsert',
+      {
+        slug,
+        name: input.name,
+        domain: input.domain,
+        repoUrl: input.repoUrl,
+        liveUrl: input.liveUrl,
+        tjstatsSlug: slug,
+        localPath: null,
+        status: input.status,
+      },
+      0
+    );
+    await reloadLocalState();
+    void syncWithServer();
+  };
+
+  const handleUpdateProject = async (project: Project, patch: Partial<Project>) => {
+    await mutateLocalEntity('project', project.id, 'upsert', patch as Record<string, unknown>, project.version);
+    await reloadLocalState();
+    void syncWithServer();
+  };
+
+  const handleDeleteProject = async (project: Project) => {
+    await mutateLocalEntity('project', project.id, 'delete', {}, project.version);
+    await reloadLocalState();
+    void syncWithServer();
+  };
+
+  const handleImportStarterRepos = async () => {
+    const existingSlugs = new Set(projects.map((p) => p.slug));
+    for (const seed of SEED_PROJECTS) {
+      if (existingSlugs.has(seed.slug)) continue;
+      const id = newId();
+      await mutateLocalEntity(
+        'project',
+        id,
+        'upsert',
+        {
+          slug: seed.slug,
+          name: seed.name,
+          domain: seed.domain,
+          repoUrl: seed.repoUrl,
+          liveUrl: seed.liveUrl,
+          tjstatsSlug: seed.tjstatsSlug,
+          localPath: seed.localPath,
+          status: seed.status,
+        },
+        0
+      );
+    }
+    await reloadLocalState();
+    void syncWithServer();
+  };
+
+  // ---------- Auth Sign Out (preserves outbox!) ----------
+  const handleSignOut = async () => {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
+    setOfflineOverride(false);
+    const refreshed = await checkApiHealthAndAuth();
+    setAuthStatus(refreshed);
+  };
+
+  // ---------- AI Commit & Undo ----------
   const handleCommitAiPlan = async (plan: ProposalPlan, proposalId: string | null) => {
-    // CRITICAL FIX: Live server execution ALREADY committed canonical entities — pull delta only!
     if (proposalId && authStatus.mode === 'live') {
       await syncWithServer();
       setUndoToast({
-        message: `${plan.operations.length} operations executed on server`,
+        message: `${plan.operations.length} operations committed to server`,
         proposalId,
         createdItemIds: [],
         createdNoteIds: [],
@@ -514,11 +680,9 @@ export function App() {
   const handleUndoAiPlan = async () => {
     if (!undoToast) return;
     if (undoToast.proposalId && authStatus.mode === 'live') {
-      const ok = await apiUndoProposal(undoToast.proposalId);
-      if (ok) {
-        setUndoToast(null);
-        await syncWithServer();
-      }
+      await apiUndoProposal(undoToast.proposalId);
+      setUndoToast(null);
+      await syncWithServer();
       return;
     }
     for (const id of undoToast.createdItemIds) {
@@ -535,7 +699,8 @@ export function App() {
   };
 
   const handleExportObsidianJson = () => {
-    const payload = JSON.stringify({ exportedAt: new Date().toISOString(), notes }, null, 2);
+    const markdownOnly = notes.filter((n) => !isCanvasNote(n));
+    const payload = JSON.stringify({ exportedAt: new Date().toISOString(), notes: markdownOnly }, null, 2);
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -551,7 +716,7 @@ export function App() {
   }, [items, bucketFilter]);
 
   const selectedItem = useMemo(
-    () => items.find((i) => i.id === selectedId) ?? items[0] ?? null,
+    () => items.find((i) => i.id === selectedId) ?? null,
     [items, selectedId]
   );
 
@@ -559,9 +724,11 @@ export function App() {
     () =>
       items.filter(
         (i) => (i.kind === 'conflict_review' || i.status === 'inbox') && i.status !== 'done'
-      ).length,
-    [items]
+      ).length + captures.filter((c) => c.triageState === 'inbox').length,
+    [items, captures]
   );
+
+  const canvasCount = useMemo(() => notes.filter((n) => isCanvasNote(n)).length, [notes]);
 
   const bucketCounts = useMemo(
     () => ({
@@ -574,12 +741,12 @@ export function App() {
     [items]
   );
 
-  const effectiveMode: 'live' | 'demo' | 'offline' =
-    authStatus.mode === 'checking' ? 'offline' : authStatus.mode;
-
   if (authStatus.mode === 'checking') {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+      <div
+        className="h-screen w-screen flex items-center justify-center text-xs font-mono-num"
+        style={{ backgroundColor: 'var(--t-bg)', color: 'var(--t-ink-3)' }}
+      >
         Connecting to Triage...
       </div>
     );
@@ -589,7 +756,7 @@ export function App() {
     return (
       <AuthGate
         registrationOpen={authStatus.registrationOpen}
-        passwordLoginEnabled={Boolean(authStatus.passwordLoginEnabled)}
+        passwordLoginEnabled={authStatus.passwordLoginEnabled}
         unsyncedCount={unsyncedCount}
         onAuthenticated={() => {
           setAuthStatus((prev) => ({ ...prev, authenticated: true }));
@@ -600,197 +767,278 @@ export function App() {
     );
   }
 
+  const aiMode: 'live' | 'demo' | 'offline' =
+    authStatus.mode === 'live' ? 'live' : authStatus.mode === 'demo' ? 'demo' : 'offline';
+
   return (
-    <div className="relative h-screen w-screen overflow-hidden flex flex-col">
-      {/* Ambient Orbital Rim SVG Arcs behind static glass planes */}
-      <svg
-        className="pointer-events-none fixed inset-0 w-full h-full z-0"
-        preserveAspectRatio="none"
-        viewBox="0 0 1440 900"
-        fill="none"
-        aria-hidden="true"
-      >
-        <path
-          d="M-80 740 C240 500, 420 820, 820 600 C1120 420, 1220 100, 1500 -40"
-          stroke="var(--t-arc)"
-          strokeWidth="1.25"
-          strokeOpacity="0.6"
-        />
-        <path
-          d="M960 -60 C1170 150, 1260 520, 1060 940"
-          stroke="var(--t-arc)"
-          strokeWidth="1.25"
-        />
-        <circle cx="1310" cy="410" r="245" stroke="var(--t-arc)" strokeWidth="1" strokeOpacity="0.35" />
-        <circle cx="210" cy="130" r="190" stroke="var(--t-arc)" strokeWidth="1" strokeOpacity="0.2" />
-      </svg>
-
+    <div
+      className="h-screen w-screen overflow-hidden flex flex-col"
+      style={{ backgroundColor: 'var(--t-bg)', color: 'var(--t-ink-1)' }}
+    >
       {/* Dedicated 390px Mobile Agenda */}
-      <div className="relative z-10 flex md:hidden h-full w-full">
-        <MobileAgenda
-          items={filteredItems}
-          view={view}
-          unsyncedCount={unsyncedCount}
-          onChangeView={setView}
-          onToggleDone={(item) =>
-            void handleUpdateItem(item, { status: item.status === 'done' ? 'todo' : 'done' })
-          }
-          onSelectItem={(id) => {
-            setSelectedId(id);
-            setView('attention');
-          }}
-          onOpenCapture={() => setCaptureOpen(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
-        />
-      </div>
+      <MobileAgenda
+        items={filteredItems}
+        notes={notes}
+        view={view}
+        unsyncedCount={unsyncedCount}
+        onChangeView={setView}
+        onToggleDone={(item) =>
+          void handleUpdateItem(item, { status: item.status === 'done' ? 'todo' : 'done' })
+        }
+        onSelectItem={(id) => {
+          setSelectedId(id);
+          setInspectorOpen(true);
+        }}
+        onOpenCapture={() => setCaptureOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onCreateNote={handleCreateNote}
+      />
 
-      {/* Desktop 3-Pane Champagne Gold Obsidian Glass Shell */}
-      <div className="relative z-10 hidden md:flex h-full w-full">
+      {/* Desktop / Tablet Shell — Full-width main workspace + collapsible slide-over Inspector */}
+      <div className="hidden md:flex h-full w-full min-h-0">
         <Sidebar
           view={view}
           bucketFilter={bucketFilter}
           theme={theme}
-          mode={effectiveMode}
-          lastSeq={lastSeq}
+          mode={authStatus.mode}
+          isOnline={isOnline}
           unsyncedCount={unsyncedCount}
           attentionCount={attentionCount}
           projectCount={projects.length}
+          canvasCount={canvasCount}
           bucketCounts={bucketCounts}
+          collapsed={sidebarCollapsed}
+          mobileDrawerOpen={mobileDrawerOpen}
+          onCloseMobileDrawer={() => setMobileDrawerOpen(false)}
           onChangeView={setView}
           onFilterBucket={setBucketFilter}
           onToggleTheme={() => setTheme((t) => (t === 'obsidian' ? 'paper' : 'obsidian'))}
-          onOpenSearch={() => {
-            setAiInitialText('');
-            setAiModalOpen(true);
-          }}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
         />
 
-        <main className="flex-1 min-w-0 glass-main flex flex-col relative">
+        <main className="flex-1 min-w-0 flex flex-col h-full relative">
           <Header
             view={view}
             itemCount={filteredItems.length}
-            attentionCount={attentionCount}
             unsyncedCount={unsyncedCount}
             isOnline={isOnline}
             isSyncing={isSyncing}
+            inspectorOpen={inspectorOpen}
+            onToggleSidebar={() => {
+              if (window.innerWidth < 1024) {
+                setMobileDrawerOpen((o) => !o);
+              } else {
+                setSidebarCollapsed((c) => !c);
+              }
+            }}
+            onToggleInspector={() => setInspectorOpen((o) => !o)}
             onSyncNow={() => void syncWithServer()}
             onOpenCapture={() => setCaptureOpen(true)}
-            onOpenAiConsole={() => {
-              setAiInitialText(selectedItem?.bodyMd ?? '');
-              setAiModalOpen(true);
-            }}
-            onGoAttention={() => setView('attention')}
           />
 
-          <div className="flex-1 overflow-y-auto subtle-scroll pb-24">
-            {view === 'timeline' && (
-              <TimelineView
+          <div
+            className={
+              view === 'canvas' || view === 'notes'
+                ? 'flex-1 min-h-0 overflow-hidden'
+                : 'flex-1 min-h-0 overflow-y-auto subtle-scroll'
+            }
+          >
+            {view === 'today' && (
+              <TodayView
                 items={filteredItems}
                 selectedId={selectedId}
-                onSelect={setSelectedId}
-                onShiftDueDate={(item, delta) => void handleShiftDueDate(item, delta)}
-                onLoadSampleData={
-                  authStatus.mode === 'demo' && items.length === 0
-                    ? () => {
-                        void loadSampleData().then(() => reloadLocalState());
-                      }
-                    : undefined
+                onSelect={(id) => {
+                  setSelectedId(id);
+                  setInspectorOpen(true);
+                }}
+                onToggleDone={(item) =>
+                  void handleUpdateItem(item, { status: item.status === 'done' ? 'todo' : 'done' })
                 }
+                onQuickAdd={(title) => void handleQuickAddToday(title)}
               />
             )}
+
+            {view === 'roadmap' && (
+              <RoadmapView
+                items={filteredItems}
+                selectedId={selectedId}
+                onSelect={(id) => {
+                  setSelectedId(id);
+                  setInspectorOpen(true);
+                }}
+                onShiftDueDate={(item, delta) => void handleShiftDueDate(item, delta)}
+                onUpdateStatus={(item, status: ItemStatus) => void handleUpdateItem(item, { status })}
+              />
+            )}
+
             {view === 'attention' && (
               <AttentionView
                 items={filteredItems}
+                captures={captures}
                 selectedId={selectedId}
-                onSelect={setSelectedId}
+                onSelect={(id) => {
+                  setSelectedId(id);
+                  setInspectorOpen(true);
+                }}
                 onToggleDone={(item) =>
                   void handleUpdateItem(item, { status: item.status === 'done' ? 'todo' : 'done' })
                 }
                 onResolveConflict={(conflict, res) => void handleResolveConflict(conflict, res)}
+                onQuickPasteCapture={(txt) => void handleQuickPasteCapture(txt)}
+                onOpenAiWithText={(txt) => {
+                  setAiInitialText(txt);
+                  setAiModalOpen(true);
+                }}
                 onSimulateConflict={() => void handleSimulateConflict()}
               />
             )}
+
             {view === 'notes' && (
-              <NotesPdfView
-                notes={notes}
-                onSaveNote={(note, patch) => void handleSaveNote(note, patch)}
-                onCreateNote={(title, folder) => void handleCreateNote(title, folder)}
-                onExportJson={handleExportObsidianJson}
+              <Suspense
+                fallback={
+                  <div className="p-8 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                    Loading Notes...
+                  </div>
+                }
+              >
+                <NotesPdfView
+                  notes={notes}
+                  initialNoteId={activeNoteId}
+                  onSaveNote={(note, patch) => void handleSaveNote(note, patch)}
+                  onCreateNote={handleCreateNote}
+                  onDeleteNote={(note) => void handleDeleteNote(note)}
+                  onExportJson={handleExportObsidianJson}
+                />
+              </Suspense>
+            )}
+
+            {view === 'canvas' && (
+              <Suspense
+                fallback={
+                  <div className="p-8 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                    Loading Canvas Studio...
+                  </div>
+                }
+              >
+                <CanvasStudio
+                  notes={notes}
+                  items={items}
+                  projects={projects}
+                  theme={theme}
+                  initialCanvasId={activeCanvasId}
+                  onCreateCanvas={handleCreateCanvas}
+                  onSaveCanvasNote={(note, patch) => void handleSaveNote(note, patch)}
+                  onDeleteCanvasNote={(note) => void handleDeleteNote(note)}
+                  onNavigateLinkedEntity={(entityType, entityId) => {
+                    if (entityType === 'item') {
+                      setSelectedId(entityId);
+                      setView('today');
+                      setInspectorOpen(true);
+                    } else if (entityType === 'note') {
+                      setActiveNoteId(entityId);
+                      setView('notes');
+                    } else {
+                      setView('projects');
+                    }
+                  }}
+                />
+              </Suspense>
+            )}
+
+            {view === 'projects' && (
+              <ProjectsView
+                projects={projects}
+                onCreateProject={(input) => void handleCreateProject(input)}
+                onUpdateProject={(project, patch) => void handleUpdateProject(project, patch)}
+                onDeleteProject={(project) => void handleDeleteProject(project)}
+                onImportStarterRepos={handleImportStarterRepos}
               />
             )}
-            {view === 'projects' && <ProjectsView projects={projects} />}
           </div>
 
-          {/* Floating Bottom Prompt Bar (Amie-inspired) */}
-          <div className="absolute bottom-5 left-0 right-0 flex justify-center px-6 pointer-events-none">
-            <div className="pointer-events-auto w-full max-w-[520px] glass-float rounded-[12px] p-1.5 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setAiInitialText('');
-                  setAiModalOpen(true);
-                }}
-                className="flex-1 h-8 px-3 text-left text-[13px] truncate cursor-pointer"
-                style={{ color: 'var(--t-ink-2)' }}
-              >
-                Drop notice text or ask Triage to propose a plan
-              </button>
-              <span className="keycap hidden sm:inline-flex">Ctrl K</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setAiInitialText('');
-                  setAiModalOpen(true);
-                }}
-                className="h-8 px-3.5 rounded-[8px] text-xs font-medium ease-triage transition-opacity hover:opacity-90 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--t-accent)',
-                  color: 'var(--t-accent-ink)',
-                  boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.28)',
-                }}
-              >
-                Propose
-              </button>
-            </div>
-          </div>
-
-          {/* Undo Toast */}
           {undoToast && (
-            <div className="absolute top-16 right-6 z-40 glass-float px-4 py-2.5 rounded-[10px] flex items-center gap-4 text-xs">
+            <div
+              className="absolute top-14 right-5 z-40 px-4 py-2.5 rounded-[8px] flex items-center gap-4 text-xs"
+              style={{
+                backgroundColor: 'var(--t-elevated)',
+                border: '1px solid var(--t-line-strong)',
+                boxShadow: 'var(--t-shadow-modal)',
+              }}
+            >
               <span>{undoToast.message}</span>
               <button
                 type="button"
                 onClick={() => void handleUndoAiPlan()}
                 className="font-medium underline underline-offset-2 cursor-pointer"
-                style={{ color: 'var(--t-accent-text)' }}
+                style={{ color: 'var(--t-ink-1)' }}
               >
                 Undo
               </button>
             </div>
           )}
         </main>
-
-        <InspectorPane
-          item={selectedItem}
-          onUpdateItem={(item, patch) => void handleUpdateItem(item, patch)}
-          onDeleteItem={(item) => void handleDeleteItem(item)}
-          onReviewWithAi={(item) => {
-            setAiInitialText(`${item.title}\n\n${item.bodyMd}`);
-            setAiModalOpen(true);
-          }}
-          onOpenNotes={() => setView('notes')}
-        />
       </div>
 
-      {/* Modals & Drawers */}
-      <AiConsoleModal
-        open={aiModalOpen}
-        mode={effectiveMode}
-        initialText={aiInitialText}
-        onClose={() => setAiModalOpen(false)}
-        onCommitLocalPlan={handleCommitAiPlan}
+      {/* Collapsible Slide-Over Inspector (folk-style) */}
+      <InspectorPane
+        open={inspectorOpen}
+        item={selectedItem}
+        lastSeq={lastSeq}
+        unsyncedCount={unsyncedCount}
+        onClose={() => setInspectorOpen(false)}
+        onUpdateItem={(item, patch) => void handleUpdateItem(item, patch)}
+        onDeleteItem={(item) => void handleDeleteItem(item)}
+        onReviewWithAi={(item) => {
+          setAiInitialText(`${item.title}\n\n${item.bodyMd}`);
+          setAiModalOpen(true);
+        }}
+        onOpenNotes={() => {
+          setInspectorOpen(false);
+          setView('notes');
+        }}
       />
+
+      {/* Global Ctrl+K Command Palette */}
+      <CommandPalette
+        open={paletteOpen}
+        items={items}
+        notes={notes}
+        projects={projects}
+        onClose={() => setPaletteOpen(false)}
+        onNavigateView={setView}
+        onSelectItem={(id) => {
+          setSelectedId(id);
+          setView('today');
+          setInspectorOpen(true);
+        }}
+        onOpenNote={(id) => {
+          setActiveNoteId(id);
+          setView('notes');
+        }}
+        onOpenCanvas={(id) => {
+          setActiveCanvasId(id);
+          setView('canvas');
+        }}
+        onOpenCapture={() => setCaptureOpen(true)}
+        onOpenAiConsole={(txt) => {
+          setAiInitialText(txt ?? '');
+          setAiModalOpen(true);
+        }}
+      />
+
+      {/* Lazy-Loaded Opt-In AI Console */}
+      {aiModalOpen && (
+        <Suspense fallback={null}>
+          <AiConsoleModal
+            open={aiModalOpen}
+            mode={aiMode}
+            initialText={aiInitialText}
+            onClose={() => setAiModalOpen(false)}
+            onCommitLocalPlan={handleCommitAiPlan}
+          />
+        </Suspense>
+      )}
 
       <CaptureSheet
         open={captureOpen}
@@ -801,16 +1049,15 @@ export function App() {
       <SettingsDrawer
         open={settingsOpen}
         theme={theme}
-        mode={effectiveMode}
+        mode={authStatus.mode}
         lastSeq={lastSeq}
         unsyncedCount={unsyncedCount}
         storagePersisted={storagePersisted}
         onClose={() => setSettingsOpen(false)}
         onToggleTheme={() => setTheme((t) => (t === 'obsidian' ? 'paper' : 'obsidian'))}
-        onLoadSampleData={async () => {
-          await loadSampleData();
-          await reloadLocalState();
-        }}
+        onSyncNow={() => void syncWithServer()}
+        onSignOut={handleSignOut}
+        onImportStarterRepos={handleImportStarterRepos}
         onClearSampleData={async () => {
           await clearSampleData();
           await reloadLocalState();

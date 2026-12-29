@@ -146,18 +146,25 @@ export function AuthGate({
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-6">
+    <div
+      className="min-h-screen flex items-center justify-center p-6"
+      style={{ backgroundColor: 'var(--t-bg)' }}
+    >
       <div
-        className="w-full max-w-[440px] glass-console rounded-[16px] p-6 space-y-5"
-        style={{ border: '1px solid var(--t-line-strong)' }}
+        className="w-full max-w-[400px] rounded-[12px] p-6 space-y-5"
+        style={{
+          backgroundColor: 'var(--t-elevated)',
+          border: '1px solid var(--t-line-strong)',
+          boxShadow: 'var(--t-shadow-modal)',
+        }}
       >
         <div className="space-y-1.5">
-          <div className="flex items-center gap-2 text-xs font-mono-num" style={{ color: 'var(--t-accent-text)' }}>
-            <ShieldCheck size={15} strokeWidth={1.5} />
+          <div className="flex items-center gap-2 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+            <ShieldCheck size={14} strokeWidth={1.5} />
             <span>Single-user Triage</span>
           </div>
-          <h1 className="text-[20px] font-medium tracking-[-0.015em]">Sign in to Triage</h1>
-          <p className="text-xs leading-relaxed" style={{ color: 'var(--t-ink-3)' }}>
+          <h1 className="text-[20px] font-medium tracking-[-0.015em]">Sign in</h1>
+          <p className="text-xs leading-relaxed m-0" style={{ color: 'var(--t-ink-2)' }}>
             {unsyncedCount > 0
               ? `Your ${unsyncedCount} offline outbox edits are safely preserved in strict IndexedDB and will sync after sign-in.`
               : passwordLoginEnabled
@@ -168,12 +175,12 @@ export function AuthGate({
 
         {issuedCodes ? (
           <div className="space-y-3">
-            <div className="text-xs font-medium" style={{ color: 'var(--t-accent-text)' }}>
+            <div className="text-xs font-medium">
               Save these 8 single-use 128-bit recovery codes offline right now (shown once):
             </div>
             <div
-              className="rounded-[8px] p-3 font-mono-num text-[11px] space-y-1 max-h-48 overflow-y-auto"
-              style={{ background: 'rgba(0,0,0,0.4)', border: '1px solid var(--t-line-strong)' }}
+              className="rounded-[8px] p-3 font-mono-num text-[11px] space-y-1 max-h-48 overflow-y-auto subtle-scroll"
+              style={{ backgroundColor: 'var(--t-bg)', border: '1px solid var(--t-line)' }}
             >
               {issuedCodes.map((code) => (
                 <div key={code}>{code}</div>
@@ -183,7 +190,7 @@ export function AuthGate({
               type="button"
               onClick={onAuthenticated}
               className="w-full h-9 rounded-[8px] text-xs font-medium cursor-pointer"
-              style={{ background: 'var(--t-accent)', color: 'var(--t-accent-ink)' }}
+              style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
             >
               I saved my recovery codes — enter Triage
             </button>
@@ -200,9 +207,9 @@ export function AuthGate({
                   placeholder="Password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full h-10 px-3 rounded-[8px] text-sm"
+                  className="w-full h-10 px-3 rounded-[8px] text-sm focus:outline-none"
                   style={{
-                    background: 'var(--t-surface)',
+                    backgroundColor: 'var(--t-surface)',
                     border: '1px solid var(--t-line-strong)',
                     color: 'var(--t-ink-1)',
                   }}
@@ -210,10 +217,10 @@ export function AuthGate({
                 <button
                   type="submit"
                   disabled={busy || !password}
-                  className="w-full h-10 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-55"
-                  style={{ background: 'var(--t-accent)', color: 'var(--t-accent-ink)' }}
+                  className="w-full h-10 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-60"
+                  style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
                 >
-                  <Lock size={15} strokeWidth={1.5} />
+                  <Lock size={14} strokeWidth={1.5} />
                   <span>{busy ? 'Signing in...' : 'Sign in'}</span>
                 </button>
               </form>
@@ -231,7 +238,10 @@ export function AuthGate({
             )}
 
             {showAdvanced && (
-              <div className="space-y-2.5 pt-1" style={{ borderTop: passwordLoginEnabled ? '1px solid var(--t-line)' : 'none' }}>
+              <div
+                className="space-y-2.5 pt-2"
+                style={{ borderTop: passwordLoginEnabled ? '1px solid var(--t-line)' : 'none' }}
+              >
                 {registrationOpen ? (
                   <div className="space-y-2">
                     <input
@@ -239,9 +249,9 @@ export function AuthGate({
                       placeholder="Deployment BOOTSTRAP_SECRET"
                       value={bootstrapSecret}
                       onChange={(e) => setBootstrapSecret(e.target.value)}
-                      className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num"
+                      className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num focus:outline-none"
                       style={{
-                        background: 'var(--t-surface)',
+                        backgroundColor: 'var(--t-surface)',
                         border: '1px solid var(--t-line-strong)',
                         color: 'var(--t-ink-1)',
                       }}
@@ -250,15 +260,14 @@ export function AuthGate({
                       type="button"
                       disabled={busy || !bootstrapSecret.trim()}
                       onClick={() => void handleFirstEnrollment()}
-                      className="w-full h-9 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-55"
+                      className="w-full h-9 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer disabled:opacity-60"
                       style={{
-                        border: '1px solid var(--t-line-strong)',
-                        background: 'var(--t-surface)',
-                        color: 'var(--t-ink-2)',
+                        backgroundColor: 'var(--t-surface)',
+                        color: 'var(--t-ink-1)',
                       }}
                     >
                       <Fingerprint size={15} strokeWidth={1.5} />
-                      <span>{busy ? 'Enrolling...' : 'Enroll passkey (optional, Android / USB key)'}</span>
+                      <span>{busy ? 'Enrolling...' : 'Enroll passkey'}</span>
                     </button>
                   </div>
                 ) : (
@@ -266,11 +275,10 @@ export function AuthGate({
                     type="button"
                     disabled={busy}
                     onClick={() => void handlePasskeyLogin()}
-                    className="w-full h-9 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium cursor-pointer"
+                    className="w-full h-9 rounded-[8px] flex items-center justify-center gap-2 text-xs font-medium row-hover cursor-pointer"
                     style={{
-                      border: '1px solid var(--t-line-strong)',
-                      background: 'var(--t-surface)',
-                      color: 'var(--t-ink-2)',
+                      backgroundColor: 'var(--t-surface)',
+                      color: 'var(--t-ink-1)',
                     }}
                   >
                     <Fingerprint size={15} strokeWidth={1.5} />
@@ -281,10 +289,9 @@ export function AuthGate({
                 <button
                   type="button"
                   onClick={() => setShowRecovery((s) => !s)}
-                  className="w-full h-9 rounded-[8px] flex items-center justify-center gap-1.5 text-xs cursor-pointer"
+                  className="w-full h-9 rounded-[8px] flex items-center justify-center gap-1.5 text-xs row-hover cursor-pointer"
                   style={{
-                    border: '1px solid var(--t-line-strong)',
-                    background: 'var(--t-surface)',
+                    backgroundColor: 'var(--t-surface)',
                     color: 'var(--t-ink-2)',
                   }}
                 >
@@ -299,9 +306,9 @@ export function AuthGate({
                       placeholder="XXXX-XXXX-XXXX-XXXX-..."
                       value={recoveryCode}
                       onChange={(e) => setRecoveryCode(e.target.value)}
-                      className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num"
+                      className="w-full h-9 px-3 rounded-[8px] text-xs font-mono-num focus:outline-none"
                       style={{
-                        background: 'var(--t-surface)',
+                        backgroundColor: 'var(--t-surface)',
                         border: '1px solid var(--t-line-strong)',
                         color: 'var(--t-ink-1)',
                       }}
@@ -309,8 +316,8 @@ export function AuthGate({
                     <button
                       type="submit"
                       disabled={busy || !recoveryCode.trim()}
-                      className="w-full h-8 rounded-[8px] text-xs font-medium cursor-pointer"
-                      style={{ background: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                      className="w-full h-8 rounded-[8px] text-xs font-medium cursor-pointer disabled:opacity-60"
+                      style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
                     >
                       Recover session
                     </button>

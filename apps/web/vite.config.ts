@@ -21,5 +21,21 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: false,
     target: 'es2022',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
+            return 'react-vendor';
+          }
+          if (id.includes('node_modules/motion/')) {
+            return 'motion-vendor';
+          }
+          if (id.includes('node_modules/dexie/')) {
+            return 'dexie-vendor';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

@@ -1,31 +1,38 @@
 import {
+  CalendarCheck,
   FileText,
+  FolderKanban,
+  GanttChart,
   Inbox,
-  LayoutGrid,
-  ListTree,
+  Moon,
+  PenTool,
   Search,
   Settings,
   Sun,
-  Moon,
+  X,
 } from 'lucide-react';
 import type { Bucket } from '@triage/shared';
 
-export type NavView = 'timeline' | 'attention' | 'notes' | 'projects';
+export type NavView = 'today' | 'roadmap' | 'attention' | 'notes' | 'canvas' | 'projects';
 
 interface SidebarProps {
   view: NavView;
   bucketFilter: 'all' | Bucket;
   theme: 'obsidian' | 'paper';
-  mode: 'live' | 'demo' | 'offline';
-  lastSeq: number;
+  mode: 'checking' | 'live' | 'demo' | 'offline';
+  isOnline: boolean;
   unsyncedCount: number;
   attentionCount: number;
   projectCount: number;
+  canvasCount: number;
   bucketCounts: Record<'all' | 'academic' | 'project' | 'career' | 'notice', number>;
+  collapsed: boolean;
+  mobileDrawerOpen: boolean;
+  onCloseMobileDrawer: () => void;
   onChangeView: (view: NavView) => void;
   onFilterBucket: (bucket: 'all' | Bucket) => void;
   onToggleTheme: () => void;
-  onOpenSearch: () => void;
+  onOpenCommandPalette: () => void;
   onOpenSettings: () => void;
 }
 
@@ -34,87 +41,116 @@ export function Sidebar({
   bucketFilter,
   theme,
   mode,
-  lastSeq,
+  isOnline,
   unsyncedCount,
   attentionCount,
   projectCount,
+  canvasCount,
   bucketCounts,
+  collapsed,
+  mobileDrawerOpen,
+  onCloseMobileDrawer,
   onChangeView,
   onFilterBucket,
   onToggleTheme,
-  onOpenSearch,
+  onOpenCommandPalette,
   onOpenSettings,
 }: SidebarProps) {
   const navItems: Array<{
     id: NavView;
     label: string;
-    icon: typeof ListTree;
+    icon: typeof CalendarCheck;
     badge?: number;
     accentBadge?: boolean;
   }> = [
-    { id: 'timeline', label: 'Timeline', icon: ListTree },
+    { id: 'today', label: 'Today', icon: CalendarCheck },
+    { id: 'roadmap', label: 'Roadmap', icon: GanttChart },
     {
       id: 'attention',
       label: 'Attention',
       icon: Inbox,
-      badge: attentionCount,
+      badge: attentionCount > 0 ? attentionCount : undefined,
       accentBadge: attentionCount > 0,
     },
-    { id: 'notes', label: 'Notes & PDF', icon: FileText },
-    { id: 'projects', label: 'Projects', icon: LayoutGrid, badge: projectCount },
+    { id: 'notes', label: 'Notes', icon: FileText },
+    {
+      id: 'canvas',
+      label: 'Canvas',
+      icon: PenTool,
+      badge: canvasCount > 0 ? canvasCount : undefined,
+    },
+    {
+      id: 'projects',
+      label: 'Projects',
+      icon: FolderKanban,
+      badge: projectCount > 0 ? projectCount : undefined,
+    },
   ];
 
   const bucketItems: Array<{ id: 'all' | Bucket; label: string; dot: string; count: number }> = [
-    { id: 'all', label: 'All items', dot: 'var(--t-ink-2)', count: bucketCounts.all },
+    { id: 'all', label: 'All', dot: 'var(--t-ink-3)', count: bucketCounts.all },
     { id: 'academic', label: 'Academics', dot: 'var(--t-dot-acad)', count: bucketCounts.academic },
     { id: 'project', label: 'Engineering', dot: 'var(--t-dot-eng)', count: bucketCounts.project },
     { id: 'career', label: 'Career', dot: 'var(--t-dot-career)', count: bucketCounts.career },
     { id: 'notice', label: 'Notices', dot: 'var(--t-dot-notice)', count: bucketCounts.notice },
   ];
 
-  return (
-    <aside
-      className="hidden md:flex w-[232px] shrink-0 glass-rail flex-col justify-between p-4 select-none"
-      style={{ borderRight: '1px solid var(--t-line)' }}
-    >
-      <div className="space-y-6">
+  const syncDotColor = !isOnline
+    ? 'var(--t-warn)'
+    : mode === 'live'
+      ? unsyncedCount > 0
+        ? 'var(--t-warn)'
+        : 'var(--t-ok)'
+      : 'var(--t-ink-3)';
+
+  const content = (
+    <div className="flex flex-col justify-between h-full px-3 py-3.5 select-none">
+      <div className="space-y-5">
         <div className="flex items-center justify-between px-2">
           <div className="flex items-center gap-2">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M2 3.5H14M2 8H10.5M2 12.5H7"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-              />
-              <circle cx="13" cy="12" r="2" fill="var(--t-accent)" />
-            </svg>
-            <span className="text-[15px] font-medium tracking-[-0.015em]">Triage</span>
+            <span className="text-[14px] font-medium tracking-[-0.015em]">Triage</span>
+            <span
+              className="w-1.5 h-1.5 rounded-full"
+              style={{ backgroundColor: syncDotColor }}
+              title={
+                mode === 'live'
+                  ? unsyncedCount > 0
+                    ? `${unsyncedCount} unsynced`
+                    : 'Synced'
+                  : 'Local mode'
+              }
+            />
           </div>
-          <span className="text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-            {mode === 'live' ? 'Synced' : mode === 'offline' ? 'Offline' : 'Demo'}
-          </span>
+          {mobileDrawerOpen && (
+            <button
+              type="button"
+              onClick={onCloseMobileDrawer}
+              className="p-1 rounded md:hidden cursor-pointer"
+              style={{ color: 'var(--t-ink-3)' }}
+              aria-label="Close navigation"
+            >
+              <X size={15} strokeWidth={1.5} />
+            </button>
+          )}
         </div>
 
         <button
           type="button"
-          onClick={onOpenSearch}
-          className="w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-xs ease-triage transition-colors cursor-pointer"
-          style={{
-            background: 'var(--t-surface)',
-            border: '1px solid var(--t-line-strong)',
-            color: 'var(--t-ink-3)',
-            boxShadow: 'var(--t-specular)',
+          onClick={() => {
+            onCloseMobileDrawer();
+            onOpenCommandPalette();
           }}
+          className="w-full h-8 px-2.5 rounded-[7px] flex items-center justify-between text-xs row-hover ease-triage transition-colors cursor-pointer"
+          style={{ background: 'var(--t-surface)', color: 'var(--t-ink-3)' }}
         >
           <span className="flex items-center gap-2">
-            <Search size={14} strokeWidth={1.5} />
-            <span>Search or ask</span>
+            <Search size={13} strokeWidth={1.5} />
+            <span>Search or jump</span>
           </span>
-          <span className="font-mono-num">Ctrl K</span>
+          <span className="font-mono-num text-[11px]">Ctrl K</span>
         </button>
 
-        <nav className="space-y-1" aria-label="Workspace navigation">
+        <nav className="space-y-0.5" aria-label="Workspace navigation">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = view === item.id;
@@ -122,13 +158,15 @@ export function Sidebar({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onChangeView(item.id)}
-                className="w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-[13px] ease-triage transition-colors cursor-pointer"
+                onClick={() => {
+                  onChangeView(item.id);
+                  onCloseMobileDrawer();
+                }}
+                className="w-full h-8 px-2.5 rounded-[7px] flex items-center justify-between text-[13px] row-hover ease-triage transition-colors cursor-pointer"
                 style={{
-                  background: active ? 'var(--t-surface)' : 'transparent',
+                  background: active ? 'var(--t-active)' : 'transparent',
                   color: active ? 'var(--t-ink-1)' : 'var(--t-ink-2)',
-                  border: active ? '1px solid var(--t-line-strong)' : '1px solid transparent',
-                  boxShadow: active ? 'var(--t-specular)' : 'none',
+                  fontWeight: active ? 500 : 400,
                 }}
               >
                 <span className="flex items-center gap-2.5">
@@ -137,9 +175,15 @@ export function Sidebar({
                 </span>
                 {item.badge !== undefined && (
                   <span
-                    className="text-xs font-mono-num"
-                    style={{ color: item.accentBadge ? 'var(--t-accent-text)' : 'var(--t-ink-3)' }}
+                    className="text-xs font-mono-num flex items-center gap-1"
+                    style={{ color: item.accentBadge ? 'var(--t-accent)' : 'var(--t-ink-3)' }}
                   >
+                    {item.accentBadge && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full"
+                        style={{ backgroundColor: 'var(--t-accent)' }}
+                      />
+                    )}
                     {item.badge}
                   </span>
                 )}
@@ -148,8 +192,11 @@ export function Sidebar({
           })}
         </nav>
 
-        <div className="space-y-1.5">
-          <div className="px-2.5 text-xs font-medium" style={{ color: 'var(--t-ink-3)' }}>
+        <div className="space-y-1">
+          <div
+            className="px-2.5 text-[11px] font-medium uppercase tracking-[0.04em]"
+            style={{ color: 'var(--t-ink-3)' }}
+          >
             Buckets
           </div>
           <div className="space-y-0.5">
@@ -159,18 +206,18 @@ export function Sidebar({
                 <button
                   key={b.id}
                   type="button"
-                  onClick={() => onFilterBucket(b.id)}
-                  className="w-full h-8 px-2.5 rounded-[8px] flex items-center justify-between text-[13px] ease-triage transition-colors cursor-pointer"
+                  onClick={() => {
+                    onFilterBucket(b.id);
+                    onCloseMobileDrawer();
+                  }}
+                  className="w-full h-7 px-2.5 rounded-[6px] flex items-center justify-between text-[13px] row-hover ease-triage transition-colors cursor-pointer"
                   style={{
-                    background: active ? 'var(--t-row-active)' : 'transparent',
+                    background: active ? 'var(--t-active)' : 'transparent',
                     color: active ? 'var(--t-ink-1)' : 'var(--t-ink-2)',
                   }}
                 >
                   <span className="flex items-center gap-2.5">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ background: b.dot }}
-                    />
+                    <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: b.dot }} />
                     <span>{b.label}</span>
                   </span>
                   <span className="text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
@@ -184,59 +231,69 @@ export function Sidebar({
       </div>
 
       <div
-        className="pt-4 space-y-3 text-xs"
-        style={{ borderTop: '1px solid var(--t-line)', color: 'var(--t-ink-3)' }}
+        className="pt-3 flex items-center justify-between gap-1"
+        style={{ borderTop: '1px solid var(--t-line)' }}
       >
-        <div className="space-y-1.5 px-1">
-          <div className="flex items-center justify-between">
-            <span>Sync cursor</span>
-            <span className="font-mono-num" style={{ color: 'var(--t-ink-2)' }}>
-              seq {lastSeq}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span>Outbox queue</span>
-            <span
-              className="font-mono-num"
-              style={{ color: unsyncedCount > 0 ? 'var(--t-accent-text)' : 'var(--t-ok)' }}
-            >
-              {unsyncedCount} unsynced
-            </span>
-          </div>
-        </div>
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          className="h-8 px-2.5 rounded-[7px] flex items-center gap-2 text-xs row-hover ease-triage transition-colors cursor-pointer"
+          style={{ color: 'var(--t-ink-2)' }}
+          aria-label="Toggle color theme"
+        >
+          {theme === 'obsidian' ? <Sun size={14} strokeWidth={1.5} /> : <Moon size={14} strokeWidth={1.5} />}
+          <span>{theme === 'obsidian' ? 'Paper' : 'Dark'}</span>
+        </button>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className="flex-1 h-8 px-2.5 rounded-[8px] flex items-center justify-center gap-1.5 text-xs ease-triage transition-colors cursor-pointer"
-            style={{
-              background: 'var(--t-surface)',
-              border: '1px solid var(--t-line-strong)',
-              color: 'var(--t-ink-2)',
-              boxShadow: 'var(--t-specular)',
-            }}
-            aria-label="Toggle theme"
-          >
-            {theme === 'obsidian' ? <Sun size={14} strokeWidth={1.5} /> : <Moon size={14} strokeWidth={1.5} />}
-            <span>{theme === 'obsidian' ? 'Paper' : 'Obsidian'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="h-8 w-8 rounded-[8px] flex items-center justify-center ease-triage transition-colors cursor-pointer"
-            style={{
-              background: 'var(--t-surface)',
-              border: '1px solid var(--t-line-strong)',
-              color: 'var(--t-ink-2)',
-              boxShadow: 'var(--t-specular)',
-            }}
-            aria-label="Open settings"
-          >
-            <Settings size={14} strokeWidth={1.5} />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            onCloseMobileDrawer();
+            onOpenSettings();
+          }}
+          className="h-8 px-2.5 rounded-[7px] flex items-center gap-1.5 text-xs row-hover ease-triage transition-colors cursor-pointer"
+          style={{ color: 'var(--t-ink-2)' }}
+          aria-label="Open settings"
+        >
+          <Settings size={14} strokeWidth={1.5} />
+          <span>Settings</span>
+        </button>
       </div>
-    </aside>
+    </div>
+  );
+
+  return (
+    <>
+      {!collapsed && (
+        <aside
+          className="hidden lg:block w-[220px] shrink-0 h-full"
+          style={{
+            backgroundColor: 'var(--t-sidebar)',
+            borderRight: '1px solid var(--t-line)',
+          }}
+        >
+          {content}
+        </aside>
+      )}
+
+      {mobileDrawerOpen && (
+        <div
+          className="fixed inset-0 z-40 lg:hidden flex"
+          style={{ backgroundColor: 'var(--t-overlay)' }}
+          onClick={onCloseMobileDrawer}
+        >
+          <aside
+            className="w-[240px] h-full"
+            style={{
+              backgroundColor: 'var(--t-sidebar)',
+              borderRight: '1px solid var(--t-line)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {content}
+          </aside>
+        </div>
+      )}
+    </>
   );
 }

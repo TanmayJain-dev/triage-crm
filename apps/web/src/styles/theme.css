@@ -17,159 +17,80 @@ body,
   padding: 0;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
-  background-color: var(--t-frame, #060608);
-  color: var(--t-ink-1, #f4f2ed);
+  background-color: var(--t-bg);
+  color: var(--t-ink-1);
 }
 
-/* Champagne Gold — Obsidian Glass Zero-Blur Production Baseline (i3-3217U / Intel HD 4000 60fps safe) */
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background: var(--t-backdrop);
-}
-
+/* Neutral Mesh Charcoal — Default Dark (95% monochrome, 0 decorative gradients, 0 per-row blur) */
 :root,
 [data-theme="obsidian"] {
-  --t-frame: #060608;
-  --t-backdrop:
-    radial-gradient(ellipse 62% 72% at 92% 46%, rgba(232, 184, 108, 0.38), rgba(142, 96, 44, 0.16) 42%, transparent 74%),
-    radial-gradient(ellipse 48% 54% at 14% 12%, rgba(206, 160, 96, 0.18), transparent 68%),
-    radial-gradient(ellipse 56% 50% at 54% 96%, rgba(176, 134, 76, 0.18), transparent 70%),
-    #060608;
-  --t-arc: rgba(244, 212, 152, 0.30);
+  color-scheme: dark;
+  --t-bg: #0d0e10;
+  --t-sidebar: #111215;
+  --t-elevated: #16171b;
+  --t-surface: rgba(255, 255, 255, 0.04);
+  --t-hover: rgba(255, 255, 255, 0.04);
+  --t-active: rgba(255, 255, 255, 0.07);
+  --t-line: rgba(255, 255, 255, 0.07);
+  --t-line-strong: rgba(255, 255, 255, 0.13);
 
-  /* Zero-blur static glass chrome baseline (0 per-row backdrop-filter!) */
-  --t-rail: rgb(11 12 16 / 0.64);
-  --t-header: rgb(14 15 20 / 0.56);
-  --t-main: rgb(10 11 14 / 0.48);
-  --t-inspector: rgb(16 17 23 / 0.56);
-  --t-float: rgb(20 21 27 / 0.88);
-  --t-console: rgb(12 13 18 / 0.94);
-  --t-console-foot: rgb(18 20 26 / 0.90);
-  --t-row-hover: rgba(255, 255, 255, 0.038);
-  --t-row-active: rgba(230, 194, 128, 0.095);
-  --t-surface: rgba(255, 255, 255, 0.048);
+  --t-ink-1: #f2f2ef;
+  --t-ink-2: #a1a19a;
+  --t-ink-3: #6e6e68;
 
-  --t-line: rgba(255, 255, 255, 0.08);
-  --t-line-strong: rgb(230 194 128 / 0.22);
-  --t-specular: inset 0 1px 0 rgb(255 235 190 / 0.10);
-  --t-specular-panel: inset 0 1px 0 rgb(255 235 190 / 0.09), inset 1px 0 0 rgba(255, 255, 255, 0.05);
+  /* Monica pure monochrome primary CTA */
+  --t-primary-bg: #f4f4f2;
+  --t-primary-fg: #0d0e10;
 
-  --t-ink-1: #f4f2ed;
-  --t-ink-2: #b8b4aa;
-  --t-ink-3: #949087;
-  --t-accent: #e6c280;
-  --t-accent-ink: #0c0a06;
-  --t-accent-text: #f0d49e;
-  --t-accent-soft: rgba(230, 194, 128, 0.14);
-  --t-accent-border: rgba(230, 194, 128, 0.36);
-  --t-primary-bg: rgba(244, 242, 237, 0.94);
-  --t-primary-fg: #090a0c;
-  --t-ok: #50cc95;
-  --t-warn: #e6a85c;
-  --t-danger: #e27878;
-  --t-dot-acad: #e6c280;
-  --t-dot-eng: #a4bacb;
-  --t-dot-career: #6ac89b;
-  --t-dot-notice: #d9a166;
-  --t-shadow-float: 0 18px 48px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgb(255 235 190 / 0.14);
-  --t-shadow-modal: 0 32px 84px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgb(255 235 190 / 0.16);
+  /* Surgical accent ONLY for: (1) Today indicator line, (2) Attention count, (3) Milestone diamond */
+  --t-accent: #d4af6a;
+  --t-ok: #48b884;
+  --t-warn: #d49452;
+  --t-danger: #d96b6b;
+
+  /* Quiet muted bucket dots */
+  --t-dot-acad: #c9b896;
+  --t-dot-eng: #8fa3b3;
+  --t-dot-career: #78a890;
+  --t-dot-notice: #a89578;
+
+  --t-overlay: rgba(0, 0, 0, 0.54);
+  --t-shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.42);
+  --t-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.62);
 }
 
-/* Champagne Gold — Paper Daylight Mode (>=5.8:1 contrast) */
+/* Things 3 / Craft Paper — Clean Warm Daylight */
 [data-theme="paper"] {
-  --t-frame: #eae6de;
-  --t-backdrop:
-    radial-gradient(ellipse 56% 68% at 92% 46%, rgba(212, 178, 122, 0.38), transparent 72%),
-    radial-gradient(ellipse 46% 52% at 14% 12%, rgba(255, 255, 255, 0.78), transparent 68%),
-    radial-gradient(ellipse 52% 48% at 54% 96%, rgba(218, 192, 152, 0.30), transparent 70%),
-    #eae6de;
-  --t-arc: rgba(135, 94, 26, 0.16);
+  color-scheme: light;
+  --t-bg: #faf9f7;
+  --t-sidebar: #f3f2ee;
+  --t-elevated: #ffffff;
+  --t-surface: rgba(0, 0, 0, 0.03);
+  --t-hover: rgba(0, 0, 0, 0.035);
+  --t-active: rgba(0, 0, 0, 0.06);
+  --t-line: rgba(0, 0, 0, 0.08);
+  --t-line-strong: rgba(0, 0, 0, 0.14);
 
-  --t-rail: rgb(248 246 241 / 0.88);
-  --t-header: rgb(252 251 248 / 0.86);
-  --t-main: rgb(255 255 255 / 0.78);
-  --t-inspector: rgb(252 250 246 / 0.86);
-  --t-float: rgb(255 254 251 / 0.94);
-  --t-console: rgb(13 14 18 / 0.94);
-  --t-console-foot: rgb(20 22 28 / 0.90);
-  --t-row-hover: rgba(20, 19, 17, 0.04);
-  --t-row-active: rgba(135, 94, 26, 0.095);
-  --t-surface: rgba(255, 255, 255, 0.72);
+  --t-ink-1: #181816;
+  --t-ink-2: #5c5c56;
+  --t-ink-3: #85857d;
 
-  --t-line: rgba(20, 19, 17, 0.09);
-  --t-line-strong: rgba(135, 94, 26, 0.24);
-  --t-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  --t-specular-panel: inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 1px 0 0 rgba(255, 255, 255, 0.65);
-
-  --t-ink-1: #161513;
-  --t-ink-2: #4a4741;
-  --t-ink-3: #645f57;
-  --t-accent: #875e1a;
-  --t-accent-ink: #ffffff;
-  --t-accent-text: #734e12;
-  --t-accent-soft: rgba(135, 94, 26, 0.11);
-  --t-accent-border: rgba(135, 94, 26, 0.32);
-  --t-primary-bg: #161513;
+  --t-primary-bg: #141413;
   --t-primary-fg: #ffffff;
-  --t-ok: #166b46;
+
+  --t-accent: #8a611c;
+  --t-ok: #1b734a;
   --t-warn: #9c5b14;
-  --t-danger: #a83232;
-  --t-dot-acad: #875e1a;
-  --t-dot-eng: #3b5f7a;
-  --t-dot-career: #1f6e4a;
-  --t-dot-notice: #9c5b14;
-  --t-shadow-float: 0 14px 36px rgba(20, 19, 17, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-  --t-shadow-modal: 0 28px 80px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.16);
-}
+  --t-danger: #b53838;
 
-/* Zero-blur glass chrome baseline (PRD §4) */
-.glass-chrome {
-  background: var(--t-header);
-  border: 1px solid var(--t-line-strong);
-  box-shadow: var(--t-specular);
-}
+  --t-dot-acad: #8a611c;
+  --t-dot-eng: #46657c;
+  --t-dot-career: #2b6f4e;
+  --t-dot-notice: #8c6b3f;
 
-.glass-rail {
-  background: var(--t-rail);
-  box-shadow: var(--t-specular-panel);
-}
-
-.glass-header {
-  background: var(--t-header);
-}
-
-.glass-main {
-  background: var(--t-main);
-}
-
-.glass-inspector {
-  background: var(--t-inspector);
-  box-shadow: var(--t-specular-panel);
-}
-
-.glass-float {
-  background: var(--t-float);
-  border: 1px solid var(--t-line-strong);
-  box-shadow: var(--t-shadow-float);
-}
-
-.glass-console {
-  background: var(--t-console);
-  box-shadow: var(--t-shadow-modal);
-}
-
-/* Optional progressive blur ONLY on the top-most modal console layer when not reduced-transparency */
-@media (prefers-reduced-transparency: no-preference) {
-  @supports (backdrop-filter: blur(16px)) {
-    .glass-console-enhanced {
-      backdrop-filter: blur(16px) saturate(130%);
-      -webkit-backdrop-filter: blur(16px) saturate(130%);
-    }
-  }
+  --t-overlay: rgba(15, 15, 14, 0.28);
+  --t-shadow-drawer: -12px 0 32px rgba(0, 0, 0, 0.09);
+  --t-shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.18);
 }
 
 .font-mono-num {
@@ -179,7 +100,7 @@ body::before {
 
 .ease-triage {
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
-  transition-duration: 150ms;
+  transition-duration: 140ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -188,26 +109,34 @@ body::before {
   }
 }
 
+.row-hover:hover {
+  background-color: var(--t-hover);
+}
+
 .keycap {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1;
-  padding: 4px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--t-line-strong);
+  padding: 3px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--t-line);
   color: var(--t-ink-3);
-  background-color: var(--t-surface);
-  box-shadow: var(--t-specular);
+}
+
+/* Slim custom scrollbars everywhere (including horizontal strips) */
+.subtle-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--t-line-strong) transparent;
 }
 
 .subtle-scroll::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 .subtle-scroll::-webkit-scrollbar-thumb {
   background: var(--t-line-strong);
-  border-radius: 4px;
+  border-radius: 999px;
 }
 
 .subtle-scroll::-webkit-scrollbar-track {

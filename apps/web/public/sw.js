@@ -5,7 +5,7 @@
  * - Never wipes local outbox on update.
  */
 
-const SHELL_CACHE = 'triage-shell-v2';
+const SHELL_CACHE = 'triage-shell-v3';
 const SHARE_DB_NAME = 'triage_share_queue';
 const SHARE_STORE = 'share_queue';
 const SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.svg', '/icon-512.svg'];

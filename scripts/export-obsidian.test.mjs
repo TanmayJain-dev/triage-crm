@@ -96,4 +96,39 @@ describe('1-way Obsidian exporter', () => {
     expect(third.conflicts).toBe(1);
     expect(readFileSync(filePath, 'utf8')).toContain('Stable body');
   });
+
+  it('skips Canvas Studio notes (folder Canvas or __triageCanvas JSON marker)', () => {
+    const vault = makeVault();
+    const res = exportNotesToVault(vault, [
+      {
+        id: 'cccccccc-1111-4222-8333-444444444444',
+        title: 'System Architecture Board',
+        folder: 'Canvas',
+        bodyMd: '{"__triageCanvas":1,"version":1,"snapshot":{"document":{}}}',
+        updatedAt: '2026-12-29T10:00:00Z',
+        version: 1,
+      },
+      {
+        id: 'dddddddd-1111-4222-8333-444444444444',
+        title: 'Marker Only Canvas',
+        folder: 'General',
+        bodyMd: '{"__triageCanvas":1,"version":1,"snapshot":{}}',
+        updatedAt: '2026-12-29T10:00:00Z',
+        version: 1,
+      },
+      {
+        id: 'eeeeeeee-1111-4222-8333-444444444444',
+        title: 'Regular Note',
+        folder: 'Academics',
+        bodyMd: 'Normal markdown content',
+        updatedAt: '2026-12-29T10:00:00Z',
+        version: 1,
+      },
+    ]);
+
+    expect(res.exported).toBe(1);
+    expect(res.skipped).toBe(2);
+    expect(res.paths.length).toBe(1);
+    expect(res.paths[0]).toContain('Regular-Note');
+  });
 });

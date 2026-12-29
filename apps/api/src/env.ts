@@ -23,4 +23,5 @@ export interface Env {
   OWNER_PASSWORD?: string;
   BOOTSTRAP_SECRET?: string;
   GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
 }

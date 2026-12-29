@@ -72,9 +72,10 @@ function buildDeterministicFallbackPlan(rawText: string, userPrompt: string): Pr
 
 async function callGeminiFlash(
   apiKey: string,
-  outboundPreview: string
+  outboundPreview: string,
+  configuredModel?: string
 ): Promise<{ plan: ProposalPlan; model: string }> {
-  const model = 'gemini-2.0-flash';
+  const model = configuredModel || 'gemini-flash-latest';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
   const response = await fetch(url, {
@@ -126,7 +127,7 @@ aiRoutes.post('/preview', async (c) => {
   return c.json({
     outboundPreview,
     previewHash,
-    externalProvider: c.env.GEMINI_API_KEY ? 'gemini-2.0-flash (free tier)' : 'local-deterministic',
+    externalProvider: c.env.GEMINI_API_KEY ? `${c.env.GEMINI_MODEL || 'gemini-flash-latest'} (free tier)` : 'local-deterministic',
     privacyNotice:
       'Free hosted LLMs may log or review prompts. Only confirm for public circulars or redacted text.',
   });
@@ -165,7 +166,7 @@ aiRoutes.post('/propose', async (c) => {
 
   if (c.env.GEMINI_API_KEY) {
     try {
-      const llm = await callGeminiFlash(c.env.GEMINI_API_KEY, outboundPreview);
+      const llm = await callGeminiFlash(c.env.GEMINI_API_KEY, outboundPreview, c.env.GEMINI_MODEL);
       plan = llm.plan;
       model = llm.model;
     } catch {
