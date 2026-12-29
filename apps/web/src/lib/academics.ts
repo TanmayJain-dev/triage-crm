@@ -150,6 +150,61 @@ export async function ensureDriveFolder(
   }
 }
 
+export async function renameDriveFolder(
+  path: string,
+  newName: string
+): Promise<{ ok: boolean; newPath?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/academics/folders/rename', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, newName }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { newPath?: string; error?: string };
+    if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+    return { ok: true, newPath: data.newPath };
+  } catch {
+    return { ok: false, error: 'OFFLINE' };
+  }
+}
+
+export async function trashDriveFolder(
+  path: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch('/api/academics/folders', {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'OFFLINE' };
+  }
+}
+
+export async function renameDriveFile(
+  fileId: string,
+  name: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/drive/files/${encodeURIComponent(fileId)}`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'OFFLINE' };
+  }
+}
+
 export async function getPortalStatus(): Promise<PortalStatus | null> {
   try {
     const res = await fetch('/api/academics/portals/status', { credentials: 'include' });

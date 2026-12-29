@@ -261,6 +261,35 @@ const EnsureFolderSchema = z.object({
   path: z.string().min(1).max(240),
 });
 
+const RenameFolderSchema = z.object({
+  path: z.string().min(1).max(240),
+  newName: z.string().min(1).max(80),
+});
+
+async function findFolderIdByPath(accessToken: string, pathStr: string): Promise<string | null> {
+  const segments = pathStr
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return null;
+
+  let parentId = 'root';
+  for (const name of segments) {
+    const escaped = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const q = `name = '${escaped}' and mimeType = 'application/vnd.google-apps.folder' and '${parentId}' in parents and trashed = false`;
+    const listRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id)&pageSize=1`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!listRes.ok) return null;
+    const listData = (await listRes.json()) as { files?: Array<{ id: string }> };
+    const found = listData.files?.[0]?.id;
+    if (!found) return null;
+    parentId = found;
+  }
+  return parentId;
+}
+
 const IndexFileSchema = z.object({
   fileId: z.string().regex(DRIVE_FILE_ID_RE),
   name: z.string().min(1).max(200),
@@ -346,6 +375,94 @@ academicsRoutes.post('/folders/ensure', async (c) => {
   const folderId = await ensureFolderPath(accessToken, parsed.data.path);
   if (!folderId) return c.json({ error: 'DRIVE_FOLDER_CREATE_FAILED' }, 502);
   return c.json({ ok: true, folderId, path: parsed.data.path });
+});
+
+academicsRoutes.post('/folders/rename', async (c) => {
+  const parsed = RenameFolderSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'INVALID_RENAME' }, 400);
+  const oldPath = parsed.data.path.trim().replace(/\/+$/, '');
+  const newName = parsed.data.newName.trim().replace(/[\\/]/g, '-');
+  if (!oldPath || !newName) return c.json({ error: 'INVALID_RENAME' }, 400);
+
+  const segments = oldPath.split('/').filter(Boolean);
+  if (segments.length < 2) {
+    return c.json({ error: 'CANNOT_RENAME_ROOT' }, 400);
+  }
+  const newPath = [...segments.slice(0, -1), newName].join('/');
+
+  const accessToken = await withRequestPgClient(c, (client) =>
+    getValidDriveAccessToken(client, c.env)
+  );
+  if (accessToken) {
+    const folderId = await findFolderIdByPath(accessToken, oldPath);
+    if (folderId) {
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: newName }),
+      });
+      if (!res.ok) {
+        return c.json({ error: 'DRIVE_FOLDER_RENAME_FAILED', status: res.status }, 502);
+      }
+    }
+  }
+
+  await withRequestPgClient(c, async (client) => {
+    await ensureAcademicsSchema(client);
+    await client.query(
+      `UPDATE drive_index
+       SET folder_path = $2 || substr(folder_path, length($1) + 1)
+       WHERE folder_path = $1 OR folder_path LIKE $3`,
+      [oldPath, newPath, `${oldPath}/%`]
+    );
+  });
+
+  return c.json({ ok: true, oldPath, newPath });
+});
+
+academicsRoutes.delete('/folders', async (c) => {
+  const parsed = EnsureFolderSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'INVALID_PATH' }, 400);
+  const pathStr = parsed.data.path.trim().replace(/\/+$/, '');
+  const segments = pathStr.split('/').filter(Boolean);
+  if (segments.length < 2) {
+    return c.json({ error: 'CANNOT_DELETE_ROOT' }, 400);
+  }
+
+  const accessToken = await withRequestPgClient(c, (client) =>
+    getValidDriveAccessToken(client, c.env)
+  );
+  let trashedOnDrive = false;
+  if (accessToken) {
+    const folderId = await findFolderIdByPath(accessToken, pathStr);
+    if (folderId) {
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ trashed: true }),
+      });
+      if (!res.ok) {
+        return c.json({ error: 'DRIVE_FOLDER_TRASH_FAILED', status: res.status }, 502);
+      }
+      trashedOnDrive = true;
+    }
+  }
+
+  await withRequestPgClient(c, async (client) => {
+    await ensureAcademicsSchema(client);
+    await client.query(`DELETE FROM drive_index WHERE folder_path = $1 OR folder_path LIKE $2`, [
+      pathStr,
+      `${pathStr}/%`,
+    ]);
+  });
+
+  return c.json({ ok: true, path: pathStr, trashedOnDrive });
 });
 
 academicsRoutes.get('/portals/status', async (c) => {
@@ -543,10 +660,19 @@ academicsRoutes.post('/examweb/captcha', async (c) => {
   if (!c.env.ENCRYPTION_KEY_V1) {
     return c.json({ error: 'ENCRYPTION_KEY_MISSING' }, 503);
   }
+  const browserUa =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
   try {
     const loginRes = await fetch('https://examweb.ggsipu.ac.in/web/login.jsp', {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0' },
+      headers: {
+        'User-Agent': browserUa,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
     });
+    if (loginRes.status === 429) {
+      return c.json({ error: 'EXAMWEB_RATE_LIMITED' }, 429);
+    }
     const bodyText = await loginRes.text();
     const jsessionid =
       parseSetCookieJSessionId(loginRes.headers) ??
@@ -556,18 +682,31 @@ academicsRoutes.post('/examweb/captcha', async (c) => {
       return c.json({ error: 'EXAMWEB_NO_SESSION' }, 502);
     }
 
+    // Spring Security on ExamWeb requires standard image Sec-Fetch-* & Accept-Language headers
     const capRes = await fetch(`https://examweb.ggsipu.ac.in/web/captcha;jsessionid=${jsessionid}`, {
       headers: {
         Cookie: `JSESSIONID=${jsessionid}`,
         Referer: 'https://examweb.ggsipu.ac.in/web/login.jsp',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0',
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Sec-Fetch-Dest': 'image',
+        'Sec-Fetch-Mode': 'no-cors',
+        'Sec-Fetch-Site': 'same-origin',
+        'User-Agent': browserUa,
       },
     });
+    if (capRes.status === 429) {
+      return c.json({ error: 'EXAMWEB_RATE_LIMITED' }, 429);
+    }
     if (!capRes.ok) {
-      return c.json({ error: 'EXAMWEB_CAPTCHA_FAILED' }, 502);
+      return c.json({ error: 'EXAMWEB_CAPTCHA_FAILED', upstreamStatus: capRes.status }, 502);
+    }
+    const contentType = capRes.headers.get('content-type') || 'image/png';
+    if (!contentType.startsWith('image/')) {
+      return c.json({ error: 'EXAMWEB_CAPTCHA_NOT_IMAGE', upstreamStatus: capRes.status }, 502);
     }
     const bytes = new Uint8Array(await capRes.arrayBuffer());
-    const dataUrl = `data:image/png;base64,${bytesToBase64(bytes)}`;
+    const dataUrl = `data:${contentType.split(';')[0]};base64,${bytesToBase64(bytes)}`;
 
     const sealed = await encryptAesGcm(
       JSON.stringify({ jsessionid }),
@@ -632,8 +771,14 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
       Cookie: `JSESSIONID=${jsessionid}`,
       Referer: 'https://examweb.ggsipu.ac.in/web/login.jsp',
       Origin: 'https://examweb.ggsipu.ac.in',
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+      'Sec-Fetch-Dest': 'document',
+      'Sec-Fetch-Mode': 'navigate',
+      'Sec-Fetch-Site': 'same-origin',
       'Content-Type': 'application/x-www-form-urlencoded',
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     },
     body: new URLSearchParams({
       username: creds.username,

@@ -20,6 +20,7 @@ import {
   Layers,
   Loader2,
   Music,
+  Pencil,
   Plus,
   RefreshCw,
   ScrollText,
@@ -42,11 +43,14 @@ import {
   getIndexStats,
   getPortalStatus,
   indexDriveFile,
+  renameDriveFile,
+  renameDriveFolder,
   saveAcademicsConfig,
   savePortalCredentials,
   searchAcademicsRag,
   startExamWebCaptcha,
   submitExamWebCaptcha,
+  trashDriveFolder,
 } from '../lib/academics.ts';
 import type {
   AcademicsConfig,
@@ -212,11 +216,28 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
   // Viewer
   const [activeFile, setActiveFile] = useState<ViewableDriveFile | null>(null);
 
-  // Add semester / subject inline forms
+  // Add / rename / delete semester, subject, category, and file inline state
   const [addingSemester, setAddingSemester] = useState(false);
   const [newSemLabel, setNewSemLabel] = useState('');
+  const [editingSemId, setEditingSemId] = useState<string | null>(null);
+  const [editSemLabel, setEditSemLabel] = useState('');
+  const [editSemSubtitle, setEditSemSubtitle] = useState('');
+  const [confirmDeleteSemId, setConfirmDeleteSemId] = useState<string | null>(null);
+
   const [addingSubject, setAddingSubject] = useState(false);
   const [newSubjectName, setNewSubjectName] = useState('');
+  const [editingSubject, setEditingSubject] = useState<string | null>(null);
+  const [editSubjectName, setEditSubjectName] = useState('');
+  const [confirmDeleteSubject, setConfirmDeleteSubject] = useState<string | null>(null);
+
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [editingCategory, setEditingCategory] = useState<string | null>(null);
+  const [editCategoryName, setEditCategoryName] = useState('');
+  const [confirmDeleteCategory, setConfirmDeleteCategory] = useState<string | null>(null);
+
+  const [editingFileId, setEditingFileId] = useState<string | null>(null);
+  const [editFileName, setEditFileName] = useState('');
 
   // Attendance
   const [attendance, setAttendance] = useState<AttendanceData | null>(null);
@@ -427,6 +448,164 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     await saveAcademicsConfig(next);
   };
 
+  const handleRenameSemester = async (sem: SemesterConfig) => {
+    const nextLabel = editSemLabel.trim();
+    const nextSubtitle = editSemSubtitle.trim();
+    if (!nextLabel) return;
+    const oldFolder = `${config.rootFolder}/${sem.label.replace('Semester ', 'Sem ')}`;
+    const newFolderName = nextLabel.replace('Semester ', 'Sem ');
+    if (nextLabel !== sem.label && driveConnected) {
+      await renameDriveFolder(oldFolder, newFolderName);
+    }
+    const next: AcademicsConfig = {
+      ...config,
+      semesters: config.semesters.map((s) =>
+        s.id === sem.id ? { ...s, label: nextLabel, subtitle: nextSubtitle || undefined } : s
+      ),
+    };
+    setConfig(next);
+    setEditingSemId(null);
+    await saveAcademicsConfig(next);
+    onNotify?.(`Renamed to ${nextLabel}.`, 'success');
+  };
+
+  const handleDeleteSemester = async (sem: SemesterConfig) => {
+    const folderPath = `${config.rootFolder}/${sem.label.replace('Semester ', 'Sem ')}`;
+    const next: AcademicsConfig = {
+      ...config,
+      semesters: config.semesters.filter((s) => s.id !== sem.id),
+    };
+    setConfig(next);
+    setConfirmDeleteSemId(null);
+    await saveAcademicsConfig(next);
+    if (driveConnected) {
+      await trashDriveFolder(folderPath);
+    }
+    onNotify?.(`Removed ${sem.label} (Drive folder moved to Trash if present).`, 'info');
+  };
+
+  const handleRenameSubject = async (semester: SemesterConfig, oldName: string) => {
+    const nextName = editSubjectName.trim();
+    if (!nextName || nextName === oldName) {
+      setEditingSubject(null);
+      return;
+    }
+    if (semester.subjects.some((s) => s.toLowerCase() === nextName.toLowerCase())) {
+      onNotify?.('A subject with that name already exists.', 'warn');
+      return;
+    }
+    const oldPath = `${config.rootFolder}/${semester.label.replace('Semester ', 'Sem ')}/${oldName}`;
+    const next: AcademicsConfig = {
+      ...config,
+      semesters: config.semesters.map((s) =>
+        s.id === semester.id
+          ? { ...s, subjects: s.subjects.map((subj) => (subj === oldName ? nextName : subj)) }
+          : s
+      ),
+    };
+    setConfig(next);
+    setEditingSubject(null);
+    await saveAcademicsConfig(next);
+    if (driveConnected) {
+      const r = await renameDriveFolder(oldPath, nextName);
+      if (!r.ok) {
+        onNotify?.('Renamed locally; Drive folder could not be renamed yet.', 'warn');
+        return;
+      }
+    }
+    onNotify?.(`Renamed to ${nextName}.`, 'success');
+  };
+
+  const handleDeleteSubject = async (semester: SemesterConfig, subjName: string) => {
+    const folderPath = `${config.rootFolder}/${semester.label.replace('Semester ', 'Sem ')}/${subjName}`;
+    const next: AcademicsConfig = {
+      ...config,
+      semesters: config.semesters.map((s) =>
+        s.id === semester.id ? { ...s, subjects: s.subjects.filter((subj) => subj !== subjName) } : s
+      ),
+    };
+    setConfig(next);
+    setConfirmDeleteSubject(null);
+    await saveAcademicsConfig(next);
+    if (driveConnected) {
+      await trashDriveFolder(folderPath);
+    }
+    onNotify?.(`Removed ${subjName} (Drive folder moved to Trash if present).`, 'info');
+  };
+
+  const handleAddCategory = async () => {
+    const name = newCategoryName.trim();
+    if (!name) return;
+    if (config.resourceCategories.some((c) => c.toLowerCase() === name.toLowerCase())) {
+      onNotify?.('Folder category already exists.', 'warn');
+      return;
+    }
+    const next: AcademicsConfig = {
+      ...config,
+      resourceCategories: [...config.resourceCategories, name],
+    };
+    setConfig(next);
+    setNewCategoryName('');
+    setAddingCategory(false);
+    await saveAcademicsConfig(next);
+    onNotify?.(`Added ${name} folder.`, 'success');
+  };
+
+  const handleRenameCategory = async (semester: SemesterConfig, subject: string, oldCat: string) => {
+    const nextCat = editCategoryName.trim();
+    if (!nextCat || nextCat === oldCat) {
+      setEditingCategory(null);
+      return;
+    }
+    if (config.resourceCategories.some((c) => c.toLowerCase() === nextCat.toLowerCase())) {
+      onNotify?.('That folder name already exists.', 'warn');
+      return;
+    }
+    const oldPath = `${config.rootFolder}/${semester.label.replace('Semester ', 'Sem ')}/${subject}/${oldCat}`;
+    const next: AcademicsConfig = {
+      ...config,
+      resourceCategories: config.resourceCategories.map((c) => (c === oldCat ? nextCat : c)),
+    };
+    setConfig(next);
+    setEditingCategory(null);
+    await saveAcademicsConfig(next);
+    if (driveConnected) {
+      await renameDriveFolder(oldPath, nextCat);
+    }
+    onNotify?.(`Renamed folder to ${nextCat}.`, 'success');
+  };
+
+  const handleDeleteCategory = async (semester: SemesterConfig, subject: string, cat: string) => {
+    const folderPath = `${config.rootFolder}/${semester.label.replace('Semester ', 'Sem ')}/${subject}/${cat}`;
+    const next: AcademicsConfig = {
+      ...config,
+      resourceCategories: config.resourceCategories.filter((c) => c !== cat),
+    };
+    setConfig(next);
+    setConfirmDeleteCategory(null);
+    await saveAcademicsConfig(next);
+    if (driveConnected) {
+      await trashDriveFolder(folderPath);
+    }
+    onNotify?.(`Removed ${cat} folder (Drive folder moved to Trash if present).`, 'info');
+  };
+
+  const handleRenameFile = async (fileId: string) => {
+    const nextName = editFileName.trim();
+    if (!nextName) {
+      setEditingFileId(null);
+      return;
+    }
+    const res = await renameDriveFile(fileId, nextName);
+    if (!res.ok) {
+      onNotify?.('Could not rename file on Drive.', 'error');
+      return;
+    }
+    setFolderFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, name: nextName } : f)));
+    setEditingFileId(null);
+    onNotify?.(`Renamed to ${nextName}.`, 'success');
+  };
+
   // EduMarshal
   const handleSaveEduMarshal = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -477,7 +656,15 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     const res = await startExamWebCaptcha();
     setCaptchaLoading(false);
     if (!res.ok || !res.captchaDataUrl) {
-      setCaptchaError('Could not load CAPTCHA from GGSIPU ExamWeb. Try again.');
+      if (res.error === 'EXAMWEB_RATE_LIMITED') {
+        setCaptchaError('ExamWeb paused rapid requests. Wait ~15 seconds and tap reload.');
+      } else if (res.error === 'EXAMWEB_CAPTCHA_FAILED' || res.error === 'EXAMWEB_CAPTCHA_NOT_IMAGE') {
+        setCaptchaError('GGSIPU ExamWeb rejected the CAPTCHA request. Tap reload to retry.');
+      } else if (res.error === 'EXAMWEB_NO_SESSION') {
+        setCaptchaError('Could not start an ExamWeb session right now. Tap reload.');
+      } else {
+        setCaptchaError('Could not reach GGSIPU ExamWeb right now. Check connection and retry.');
+      }
       return;
     }
     setCaptchaImg(res.captchaDataUrl);
@@ -825,19 +1012,73 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {config.semesters.map((sem) => {
                   const isActive = sem.subtitle?.toLowerCase().includes('active');
+                  if (editingSemId === sem.id) {
+                    return (
+                      <div
+                        key={sem.id}
+                        className="p-4 rounded-[12px] flex flex-col justify-between gap-2.5"
+                        style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-accent)' }}
+                      >
+                        <input
+                          autoFocus
+                          value={editSemLabel}
+                          onChange={(e) => setEditSemLabel(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleRenameSemester(sem);
+                            if (e.key === 'Escape') setEditingSemId(null);
+                          }}
+                          placeholder="Semester name"
+                          className="h-8 px-2.5 rounded-[6px] text-xs bg-transparent outline-none"
+                          style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
+                        />
+                        <input
+                          value={editSemSubtitle}
+                          onChange={(e) => setEditSemSubtitle(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleRenameSemester(sem);
+                            if (e.key === 'Escape') setEditingSemId(null);
+                          }}
+                          placeholder="Subtitle (e.g. Active · CSE)"
+                          className="h-8 px-2.5 rounded-[6px] text-xs bg-transparent outline-none"
+                          style={{ border: '1px solid var(--t-line)', color: 'var(--t-ink-2)' }}
+                        />
+                        <div className="flex gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleRenameSemester(sem)}
+                            className="flex-1 h-7 rounded-[6px] text-xs font-medium cursor-pointer"
+                            style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSemId(null)}
+                            className="h-7 px-2.5 rounded-[6px] text-xs cursor-pointer"
+                            style={{ color: 'var(--t-ink-3)' }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
                   return (
-                    <motion.button
+                    <div
                       key={sem.id}
-                      type="button"
-                      whileTap={{ scale: 0.985 }}
-                      onClick={() => setRoute({ kind: 'semester', semesterId: sem.id })}
-                      className="text-left p-5 rounded-[12px] flex flex-col justify-between gap-6 row-hover cursor-pointer transition-colors"
+                      className="group relative text-left p-5 rounded-[12px] flex flex-col justify-between gap-6 row-hover transition-colors"
                       style={{
                         backgroundColor: 'var(--t-surface)',
                         border: isActive ? '1px solid rgba(200,169,110,0.42)' : '1px solid var(--t-line)',
                       }}
                     >
-                      <div className="flex items-start justify-between">
+                      <button
+                        type="button"
+                        onClick={() => setRoute({ kind: 'semester', semesterId: sem.id })}
+                        className="absolute inset-0 rounded-[12px] cursor-pointer"
+                        aria-label={`Open ${sem.label}`}
+                      />
+                      <div className="relative z-10 flex items-start justify-between pointer-events-none">
                         <div
                           className="w-9 h-9 rounded-[8px] flex items-center justify-center"
                           style={{
@@ -847,17 +1088,58 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                         >
                           <GraduationCap size={17} strokeWidth={1.5} />
                         </div>
-                        <span className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                          {sem.subjects.length} {sem.subjects.length === 1 ? 'subject' : 'subjects'}
-                        </span>
-                      </div>
-                      <div className="space-y-1">
-                        <div className="text-[15px] font-semibold tracking-[-0.015em]">{sem.label}</div>
-                        <div className="text-xs" style={{ color: isActive ? 'var(--t-accent)' : 'var(--t-ink-3)' }}>
-                          {sem.subtitle || 'Coursework'}
+                        <div className="flex items-center gap-1 pointer-events-auto">
+                          {confirmDeleteSemId === sem.id ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteSemester(sem)}
+                              className="h-6 px-2 rounded-[5px] text-[10px] font-medium cursor-pointer"
+                              style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+                            >
+                              Delete
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditSemLabel(sem.label);
+                                  setEditSemSubtitle(sem.subtitle ?? '');
+                                  setEditingSemId(sem.id);
+                                }}
+                                className="h-6 w-6 rounded-[5px] flex items-center justify-center row-hover cursor-pointer"
+                                style={{ color: 'var(--t-ink-3)' }}
+                                aria-label={`Rename ${sem.label}`}
+                                title="Rename semester"
+                              >
+                                <Pencil size={11} strokeWidth={1.5} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteSemId(sem.id)}
+                                className="h-6 w-6 rounded-[5px] flex items-center justify-center row-hover cursor-pointer"
+                                style={{ color: 'var(--t-ink-3)' }}
+                                aria-label={`Delete ${sem.label}`}
+                                title="Remove semester"
+                              >
+                                <Trash2 size={11} strokeWidth={1.5} />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
-                    </motion.button>
+                      <div className="relative z-10 space-y-1 pointer-events-none">
+                        <div className="text-[15px] font-semibold tracking-[-0.015em]">{sem.label}</div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs" style={{ color: isActive ? 'var(--t-accent)' : 'var(--t-ink-3)' }}>
+                            {sem.subtitle || 'Coursework'}
+                          </span>
+                          <span className="text-[11px] font-mono-num shrink-0" style={{ color: 'var(--t-ink-3)' }}>
+                            {sem.subjects.length} subj
+                          </span>
+                        </div>
+                      </div>
+                    </div>
                   );
                 })}
 
@@ -1023,27 +1305,108 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {activeSemester.subjects.map((subj) => (
-                <motion.button
-                  key={subj}
-                  type="button"
-                  whileTap={{ scale: 0.985 }}
-                  onClick={() => setRoute({ kind: 'subject', semesterId: activeSemester.id, subject: subj })}
-                  className="text-left p-5 rounded-[12px] flex items-center gap-3.5 row-hover cursor-pointer"
-                  style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
-                >
-                  <div className="w-9 h-9 rounded-[8px] flex items-center justify-center shrink-0" style={{ backgroundColor: 'var(--t-bg)', color: 'var(--t-accent)' }}>
-                    <Folder size={17} strokeWidth={1.5} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[14px] font-medium truncate">{subj}</div>
-                    <div className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                      {config.resourceCategories.length} folders
+              {activeSemester.subjects.map((subj) => {
+                if (editingSubject === subj) {
+                  return (
+                    <div
+                      key={subj}
+                      className="p-4 rounded-[12px] flex flex-col justify-between gap-2.5"
+                      style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-accent)' }}
+                    >
+                      <input
+                        autoFocus
+                        value={editSubjectName}
+                        onChange={(e) => setEditSubjectName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handleRenameSubject(activeSemester, subj);
+                          if (e.key === 'Escape') setEditingSubject(null);
+                        }}
+                        className="h-8 px-2.5 rounded-[6px] text-xs bg-transparent outline-none"
+                        style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleRenameSubject(activeSemester, subj)}
+                          className="flex-1 h-7 rounded-[6px] text-xs font-medium cursor-pointer"
+                          style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingSubject(null)}
+                          className="h-7 px-2.5 rounded-[6px] text-xs cursor-pointer"
+                          style={{ color: 'var(--t-ink-3)' }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    key={subj}
+                    className="group relative p-5 rounded-[12px] flex items-center gap-3 row-hover transition-colors"
+                    style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setRoute({ kind: 'subject', semesterId: activeSemester.id, subject: subj })}
+                      className="absolute inset-0 rounded-[12px] cursor-pointer"
+                      aria-label={`Open ${subj}`}
+                    />
+                    <div className="relative z-10 w-9 h-9 rounded-[8px] flex items-center justify-center shrink-0 pointer-events-none" style={{ backgroundColor: 'var(--t-bg)', color: 'var(--t-accent)' }}>
+                      <Folder size={17} strokeWidth={1.5} />
+                    </div>
+                    <div className="relative z-10 min-w-0 flex-1 pointer-events-none">
+                      <div className="text-[14px] font-medium truncate">{subj}</div>
+                      <div className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                        {config.resourceCategories.length} folders
+                      </div>
+                    </div>
+                    <div className="relative z-10 flex items-center gap-0.5 shrink-0">
+                      {confirmDeleteSubject === subj ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSubject(activeSemester, subj)}
+                          className="h-6 px-2 rounded-[5px] text-[10px] font-medium cursor-pointer"
+                          style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+                        >
+                          Trash
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditSubjectName(subj);
+                              setEditingSubject(subj);
+                            }}
+                            className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                            style={{ color: 'var(--t-ink-3)' }}
+                            aria-label={`Rename ${subj}`}
+                            title="Rename subject"
+                          >
+                            <Pencil size={12} strokeWidth={1.5} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteSubject(subj)}
+                            className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                            style={{ color: 'var(--t-ink-3)' }}
+                            aria-label={`Delete ${subj}`}
+                            title="Trash subject folder"
+                          >
+                            <Trash2 size={12} strokeWidth={1.5} />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
-                  <ChevronRight size={14} style={{ color: 'var(--t-ink-3)' }} />
-                </motion.button>
-              ))}
+                );
+              })}
 
               {addingSubject ? (
                 <div
@@ -1115,27 +1478,155 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
               {config.resourceCategories.map((cat) => {
                 const Icon = getCategoryIcon(cat);
                 const fullPath = `${config.rootFolder}/${activeSemester.label.replace('Semester ', 'Sem ')}/${route.subject}/${cat}`;
+                if (editingCategory === cat) {
+                  return (
+                    <div
+                      key={cat}
+                      className="p-4 rounded-[12px] flex flex-col justify-between gap-2.5"
+                      style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-accent)' }}
+                    >
+                      <input
+                        autoFocus
+                        value={editCategoryName}
+                        onChange={(e) => setEditCategoryName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handleRenameCategory(activeSemester, route.subject, cat);
+                          if (e.key === 'Escape') setEditingCategory(null);
+                        }}
+                        className="h-8 px-2.5 rounded-[6px] text-xs bg-transparent outline-none"
+                        style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
+                      />
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleRenameCategory(activeSemester, route.subject, cat)}
+                          className="flex-1 h-7 rounded-[6px] text-xs font-medium cursor-pointer"
+                          style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCategory(null)}
+                          className="h-7 px-2 rounded-[6px] text-xs cursor-pointer"
+                          style={{ color: 'var(--t-ink-3)' }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
                 return (
-                  <motion.button
+                  <div
                     key={cat}
-                    type="button"
-                    whileTap={{ scale: 0.98 }}
-                    onClick={() =>
-                      setRoute({
-                        kind: 'folder',
-                        path: fullPath,
-                        title: cat,
-                        parent: { kind: 'subject', semesterId: activeSemester.id, subject: route.subject },
-                      })
-                    }
-                    className="text-left p-5 rounded-[12px] flex flex-col gap-4 row-hover cursor-pointer"
+                    className="group relative text-left p-5 rounded-[12px] flex flex-col gap-4 row-hover transition-colors"
                     style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
                   >
-                    <Icon size={18} strokeWidth={1.5} style={{ color: 'var(--t-accent)' }} />
-                    <div className="text-[14px] font-medium">{cat}</div>
-                  </motion.button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRoute({
+                          kind: 'folder',
+                          path: fullPath,
+                          title: cat,
+                          parent: { kind: 'subject', semesterId: activeSemester.id, subject: route.subject },
+                        })
+                      }
+                      className="absolute inset-0 rounded-[12px] cursor-pointer"
+                      aria-label={`Open ${cat}`}
+                    />
+                    <div className="relative z-10 flex items-start justify-between pointer-events-none">
+                      <Icon size={18} strokeWidth={1.5} style={{ color: 'var(--t-accent)' }} />
+                      <div className="flex items-center gap-0.5 pointer-events-auto">
+                        {confirmDeleteCategory === cat ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteCategory(activeSemester, route.subject, cat)}
+                            className="h-6 px-2 rounded-[5px] text-[10px] font-medium cursor-pointer"
+                            style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+                          >
+                            Trash
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditCategoryName(cat);
+                                setEditingCategory(cat);
+                              }}
+                              className="h-6 w-6 rounded-[5px] flex items-center justify-center row-hover cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                              style={{ color: 'var(--t-ink-3)' }}
+                              aria-label={`Rename ${cat}`}
+                            >
+                              <Pencil size={11} strokeWidth={1.5} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCategory(cat)}
+                              className="h-6 w-6 rounded-[5px] flex items-center justify-center row-hover cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                              style={{ color: 'var(--t-ink-3)' }}
+                              aria-label={`Delete ${cat}`}
+                            >
+                              <Trash2 size={11} strokeWidth={1.5} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div className="relative z-10 text-[14px] font-medium pointer-events-none">{cat}</div>
+                  </div>
                 );
               })}
+
+              {addingCategory ? (
+                <div
+                  className="p-4 rounded-[12px] flex flex-col justify-between gap-2"
+                  style={{ backgroundColor: 'var(--t-surface)', border: '1px dashed var(--t-line-strong)' }}
+                >
+                  <input
+                    autoFocus
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleAddCategory();
+                      if (e.key === 'Escape') setAddingCategory(false);
+                    }}
+                    placeholder="Folder name"
+                    className="h-8 px-2.5 rounded-[6px] text-xs bg-transparent outline-none"
+                    style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
+                  />
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleAddCategory()}
+                      className="flex-1 h-7 rounded-[6px] text-xs font-medium cursor-pointer"
+                      style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                    >
+                      Add
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAddingCategory(false)}
+                      className="h-7 px-2 rounded-[6px] text-xs cursor-pointer"
+                      style={{ color: 'var(--t-ink-3)' }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAddingCategory(true)}
+                  className="p-5 rounded-[12px] flex flex-col items-center justify-center gap-2 row-hover cursor-pointer"
+                  style={{ border: '1px dashed var(--t-line-strong)', color: 'var(--t-ink-3)' }}
+                >
+                  <Plus size={16} strokeWidth={1.5} />
+                  <span className="text-xs font-medium">Add folder</span>
+                </button>
+              )}
             </div>
           </motion.div>
         )}
@@ -1262,53 +1753,100 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                       key={f.id}
                       className="px-4 py-3 flex items-center justify-between gap-3 row-hover transition-colors"
                     >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setActiveFile({
-                            id: f.id,
-                            name: f.name,
-                            mimeType: f.mimeType,
-                            sizeBytes: Number(f.size ?? 0),
-                            folderPath: route.path,
-                            modifiedTime: f.modifiedTime,
-                            webViewLink: f.webViewLink,
-                          })
-                        }
-                        className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
-                      >
-                        <Icon size={16} strokeWidth={1.5} className="shrink-0" style={{ color: 'var(--t-accent)' }} />
-                        <div className="min-w-0">
-                          <div className="text-[13.5px] font-medium truncate">{f.name}</div>
-                          <div className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                            {formatBytes(f.size)}
-                            {f.modifiedTime ? ` · ${formatRelativeTime(f.modifiedTime)}` : ''}
-                          </div>
-                        </div>
-                      </button>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        {trashConfirmId === f.id ? (
+                      {editingFileId === f.id ? (
+                        <div className="flex-1 flex items-center gap-2 min-w-0">
+                          <input
+                            autoFocus
+                            value={editFileName}
+                            onChange={(e) => setEditFileName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void handleRenameFile(f.id);
+                              if (e.key === 'Escape') setEditingFileId(null);
+                            }}
+                            className="flex-1 min-w-0 h-8 px-2.5 rounded-[6px] text-xs bg-transparent outline-none"
+                            style={{ border: '1px solid var(--t-accent)', color: 'var(--t-ink-1)' }}
+                          />
                           <button
                             type="button"
-                            onClick={() => void handleTrashFile(f.id)}
-                            className="h-7 px-2.5 rounded-[6px] text-[11px] font-medium cursor-pointer"
-                            style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+                            onClick={() => void handleRenameFile(f.id)}
+                            className="h-7 px-2.5 rounded-[6px] text-[11px] font-medium cursor-pointer shrink-0"
+                            style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
                           >
-                            Trash
+                            Save
                           </button>
-                        ) : (
                           <button
                             type="button"
-                            onClick={() => setTrashConfirmId(f.id)}
-                            className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover cursor-pointer"
+                            onClick={() => setEditingFileId(null)}
+                            className="h-7 px-2 rounded-[6px] text-[11px] cursor-pointer shrink-0"
                             style={{ color: 'var(--t-ink-3)' }}
-                            aria-label="Move to Trash"
                           >
-                            <Trash2 size={13} strokeWidth={1.5} />
+                            Cancel
                           </button>
-                        )}
-                      </div>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActiveFile({
+                                id: f.id,
+                                name: f.name,
+                                mimeType: f.mimeType,
+                                sizeBytes: Number(f.size ?? 0),
+                                folderPath: route.path,
+                                modifiedTime: f.modifiedTime,
+                                webViewLink: f.webViewLink,
+                              })
+                            }
+                            className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
+                          >
+                            <Icon size={16} strokeWidth={1.5} className="shrink-0" style={{ color: 'var(--t-accent)' }} />
+                            <div className="min-w-0">
+                              <div className="text-[13.5px] font-medium truncate">{f.name}</div>
+                              <div className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                                {formatBytes(f.size)}
+                                {f.modifiedTime ? ` · ${formatRelativeTime(f.modifiedTime)}` : ''}
+                              </div>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditFileName(f.name);
+                                setEditingFileId(f.id);
+                              }}
+                              className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover cursor-pointer"
+                              style={{ color: 'var(--t-ink-3)' }}
+                              aria-label="Rename file"
+                              title="Rename file"
+                            >
+                              <Pencil size={12} strokeWidth={1.5} />
+                            </button>
+                            {trashConfirmId === f.id ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleTrashFile(f.id)}
+                                className="h-7 px-2.5 rounded-[6px] text-[11px] font-medium cursor-pointer"
+                                style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+                              >
+                                Trash
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setTrashConfirmId(f.id)}
+                                className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover cursor-pointer"
+                                style={{ color: 'var(--t-ink-3)' }}
+                                aria-label="Move to Trash"
+                              >
+                                <Trash2 size={13} strokeWidth={1.5} />
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
                     </div>
                   );
                 })}
