@@ -121,7 +121,10 @@ CREATE INDEX idx_sync_changes_seq ON sync_changes (seq);
 - **`v1a — Phase 3: Files & Obsidian` (Week 4):** Direct Google Drive `drive.file` upload/PDF fetch (native viewer + lightweight Cache API cap ≤50 MB), 30-line local Obsidian 1-way exporter (`Triage/.tmp/` + `triage_hash` + `.conflict.md` + Dataview fence).
 - **`v1a — Phase 4: Opt-In AI Console` (Week 5):** Attio-style ProposalPlan Zod console — **strictly opt-in per item with full outbound payload preview** (public circulars / redacted text only!), single-TX execute + Undo snapshot.
 - **`v1b` (Post-Daily-Driver Polish):**
-  - Connectors (batch-polled to stay `<60 CU-hrs/mo` on Neon Free): Google Calendar 2-way (`calendar.events`), GitHub, Vercel, `TJStats` (`/api/overview.js`), `CampusIQ`, YouTube RSS.
+  - Connectors (batch-polled to stay `<60 CU-hrs/mo` on Neon Free): Google Calendar 2-way (`calendar.events`), GitHub, Vercel, YouTube RSS. *(Updated 2026-12-29: **`CampusIQ` dropped** due to Render free-tier exhaustion; external **`TJStats`** removed from Triage in favor of first-party **`Projects → Analytics`** hub replacing TJStats in Sprint 4!)*
+  - **`Academics` History & Document Vault (Planned — Sprint 4+ after real documents gathered):**
+    - **Results:** Complete academic history from Nursery → School → College (semesters, marksheets, SGPA/CGPA trends).
+    - **Certificates & Personal Docs:** Unified searchable vault for certificates, awards, and essential documents stored on Google Drive (`drive.file`), indexed in Triage for instant phone/laptop lookup.
   - Optional 40-line read-only Bash RAM notifier (no Tauri, no auto-killing).
   - **Canvas Studio (Mandatory Before Finalizing v1 — Deferred From Current Deploy):**
     - Replace plain-text-only note taking with an integrated freeform **draw + paint + write + chart** studio (explicitly richer than stock Excalidraw's sketchy wireframe feel):
