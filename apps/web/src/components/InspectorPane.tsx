@@ -3,6 +3,33 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Check, FileText, Terminal, Trash2, X } from 'lucide-react';
 import { BUCKETS, ITEM_STATUSES, formatRelativeTime } from '@triage/shared';
 import type { Bucket, Item, ItemStatus, Project } from '@triage/shared';
+import { Select } from './Select.tsx';
+
+const BUCKET_LABELS: Record<Bucket, string> = {
+  academic: 'Academics',
+  project: 'Engineering',
+  career: 'Career',
+  notice: 'Notices',
+  stash: 'Stash',
+  personal: 'Personal',
+};
+
+const STATUS_LABELS: Record<ItemStatus, string> = {
+  inbox: 'Inbox',
+  backlog: 'Backlog',
+  todo: 'Todo',
+  in_progress: 'In progress',
+  waiting: 'Waiting',
+  done: 'Done',
+  archived: 'Archived',
+};
+
+const PRIORITY_OPTIONS = [
+  { value: 3, label: 'High' },
+  { value: 2, label: 'Normal' },
+  { value: 1, label: 'Low' },
+  { value: 0, label: 'Backlog' },
+];
 
 type InspectorTab = 'details' | 'notes';
 
@@ -43,6 +70,17 @@ export function InspectorPane({
     setDueDate(item?.dueAt ? item.dueAt.slice(0, 10) : '');
   }, [item?.id, item?.version]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   return (
     <AnimatePresence>
       {open && item && (
@@ -51,7 +89,7 @@ export function InspectorPane({
           animate={{ x: 0, opacity: 1 }}
           exit={prefersReducedMotion ? { opacity: 0 } : { x: 24, opacity: 0 }}
           transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-          className="fixed inset-y-0 right-0 z-30 w-full max-w-[380px] flex flex-col"
+          className="fixed top-0 md:top-12 bottom-0 right-0 z-[1100] w-full max-w-[380px] flex flex-col"
           style={{
             backgroundColor: 'var(--t-elevated)',
             borderLeft: '1px solid var(--t-line-strong)',
@@ -122,61 +160,61 @@ export function InspectorPane({
               <div className="space-y-4">
                 <div className="divide-y text-xs" style={{ borderColor: 'var(--t-line)' }}>
                   <div className="py-2 flex items-center justify-between gap-3" style={{ borderBottom: '1px solid var(--t-line)' }}>
-                    <label style={{ color: 'var(--t-ink-3)' }}>Status</label>
-                    <select
+                    <span style={{ color: 'var(--t-ink-3)' }}>Status</span>
+                    <Select
+                      size="sm"
+                      align="right"
+                      ariaLabel="Status"
                       value={item.status}
-                      onChange={(e) => onUpdateItem(item, { status: e.target.value as ItemStatus })}
-                      className="h-7 px-2 rounded-[6px]"
-                      style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                    >
-                      {ITEM_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st.replace('_', ' ')}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(nextStatus) => onUpdateItem(item, { status: nextStatus })}
+                      options={ITEM_STATUSES.map((st) => ({
+                        value: st,
+                        label: STATUS_LABELS[st],
+                      }))}
+                      className="min-w-[140px]"
+                    />
                   </div>
 
                   <div className="py-2 flex items-center justify-between gap-3" style={{ borderBottom: '1px solid var(--t-line)' }}>
-                    <label style={{ color: 'var(--t-ink-3)' }}>Bucket</label>
-                    <select
+                    <span style={{ color: 'var(--t-ink-3)' }}>Bucket</span>
+                    <Select
+                      size="sm"
+                      align="right"
+                      ariaLabel="Bucket"
                       value={item.bucket}
-                      onChange={(e) => onUpdateItem(item, { bucket: e.target.value as Bucket })}
-                      className="h-7 px-2 rounded-[6px] capitalize"
-                      style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                    >
-                      {BUCKETS.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(nextBucket) => onUpdateItem(item, { bucket: nextBucket })}
+                      options={BUCKETS.map((b) => ({
+                        value: b,
+                        label: BUCKET_LABELS[b],
+                      }))}
+                      className="min-w-[140px]"
+                    />
                   </div>
 
                   <div className="py-2 flex items-center justify-between gap-3" style={{ borderBottom: '1px solid var(--t-line)' }}>
-                    <label style={{ color: 'var(--t-ink-3)' }}>Project</label>
-                    <select
+                    <span style={{ color: 'var(--t-ink-3)' }}>Project</span>
+                    <Select
+                      size="sm"
+                      align="right"
+                      ariaLabel="Project"
                       value={item.projectId ?? ''}
-                      onChange={(e) =>
-                        onUpdateItem(item, { projectId: e.target.value || null })
-                      }
-                      className="h-7 px-2 rounded-[6px] max-w-[190px]"
-                      style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                    >
-                      <option value="">None</option>
-                      {projects
-                        .filter((p) => !p.deletedAt)
-                        .map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                    </select>
+                      onChange={(nextId) => onUpdateItem(item, { projectId: nextId || null })}
+                      options={[
+                        { value: '', label: 'None' },
+                        ...projects
+                          .filter((p) => !p.deletedAt)
+                          .map((p) => ({ value: p.id, label: p.name })),
+                      ]}
+                      className="min-w-[140px] max-w-[196px]"
+                    />
                   </div>
 
                   <div className="py-2 flex items-center justify-between gap-3" style={{ borderBottom: '1px solid var(--t-line)' }}>
-                    <label style={{ color: 'var(--t-ink-3)' }}>Due date</label>
+                    <label htmlFor="inspector-due-date" style={{ color: 'var(--t-ink-3)' }}>
+                      Due date
+                    </label>
                     <input
+                      id="inspector-due-date"
                       type="date"
                       value={dueDate}
                       onChange={(e) => {
@@ -186,23 +224,25 @@ export function InspectorPane({
                         });
                       }}
                       className="h-7 px-2 rounded-[6px] font-mono-num"
-                      style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+                      style={{
+                        backgroundColor: 'var(--t-surface)',
+                        color: 'var(--t-ink-1)',
+                        border: '1px solid var(--t-line)',
+                      }}
                     />
                   </div>
 
                   <div className="py-2 flex items-center justify-between gap-3" style={{ borderBottom: '1px solid var(--t-line)' }}>
-                    <label style={{ color: 'var(--t-ink-3)' }}>Priority</label>
-                    <select
+                    <span style={{ color: 'var(--t-ink-3)' }}>Priority</span>
+                    <Select
+                      size="sm"
+                      align="right"
+                      ariaLabel="Priority"
                       value={item.priority}
-                      onChange={(e) => onUpdateItem(item, { priority: Number(e.target.value) })}
-                      className="h-7 px-2 rounded-[6px] font-mono-num"
-                      style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                    >
-                      <option value={3}>High</option>
-                      <option value={2}>Normal</option>
-                      <option value={1}>Low</option>
-                      <option value={0}>Backlog</option>
-                    </select>
+                      onChange={(nextPriority) => onUpdateItem(item, { priority: nextPriority })}
+                      options={PRIORITY_OPTIONS}
+                      className="min-w-[140px]"
+                    />
                   </div>
                 </div>
 
@@ -211,6 +251,8 @@ export function InspectorPane({
                     type="checkbox"
                     checked={item.isMilestone}
                     onChange={(e) => onUpdateItem(item, { isMilestone: e.target.checked })}
+                    className="w-3.5 h-3.5 rounded cursor-pointer"
+                    style={{ accentColor: 'var(--t-accent)' }}
                   />
                   <span>Show as milestone on timeline</span>
                 </label>

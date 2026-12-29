@@ -24,6 +24,7 @@ body,
 /* Option A — Warm Obsidian + Burnished Brass (WCAG AA >= 4.5:1 on ALL tiers including ink-3!) */
 :root,
 [data-theme="obsidian"] {
+  color-scheme: dark;
   --t-sidebar: #090908;
   --t-bg: #0f0e0d;
   --t-elevated: #171614;
@@ -62,6 +63,7 @@ body,
 
 /* Warm Paper (Light — WCAG AA >= 4.5:1 on ALL tiers) */
 [data-theme="paper"] {
+  color-scheme: light;
   --t-sidebar: #f2efe9;
   --t-bg: #faf8f4;
   --t-elevated: #ffffff;

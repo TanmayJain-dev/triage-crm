@@ -70,7 +70,10 @@ export function ConflictCard({ item, onResolve }: ConflictCardProps) {
 
         <div
           className="rounded-[6px] p-3 space-y-1"
-          style={{ backgroundColor: 'var(--t-surface)', borderLeft: '2px solid var(--t-ink-2)' }}
+          style={{
+            backgroundColor: 'var(--t-surface)',
+            border: '1px solid var(--t-line-strong)',
+          }}
         >
           <div className="text-[11px] font-medium" style={{ color: 'var(--t-ink-1)' }}>
             This device

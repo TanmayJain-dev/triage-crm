@@ -173,33 +173,47 @@ export function AttentionView({
           rows={2}
           value={pasteText}
           onChange={(e) => setPasteText(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && pasteText.trim()) {
+              e.preventDefault();
+              onQuickPasteCapture(pasteText.trim());
+              setPasteText('');
+            }
+          }}
           placeholder="Paste circular text, email snippet, or quick note..."
-          className="w-full rounded-[7px] px-3 py-2 text-[13px] leading-relaxed resize-y"
+          className="w-full rounded-[7px] px-3 py-2 text-[13px] leading-relaxed resize-none"
           style={{
             backgroundColor: 'var(--t-surface)',
             color: 'var(--t-ink-1)',
+            border: '1px solid var(--t-line)',
           }}
         />
-        {pasteText.trim() && (
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => onOpenAiWithText(pasteText.trim())}
-              className="h-7 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs row-hover cursor-pointer"
-              style={{ color: 'var(--t-ink-2)' }}
-            >
-              <Terminal size={12} strokeWidth={1.5} />
-              <span>Preview with AI</span>
-            </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px]" style={{ color: 'var(--t-ink-3)' }}>
+            Ctrl+Enter to save
+          </span>
+          <div className="flex items-center gap-2">
+            {pasteText.trim() && (
+              <button
+                type="button"
+                onClick={() => onOpenAiWithText(pasteText.trim())}
+                className="h-7 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs row-hover cursor-pointer"
+                style={{ color: 'var(--t-ink-2)' }}
+              >
+                <Terminal size={12} strokeWidth={1.5} />
+                <span>Preview with AI</span>
+              </button>
+            )}
             <button
               type="submit"
-              className="h-7 px-3 rounded-[6px] text-xs font-medium cursor-pointer"
+              disabled={!pasteText.trim()}
+              className="h-7 px-3 rounded-[6px] text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
             >
-              Save to inbox
+              Add to inbox
             </button>
           </div>
-        )}
+        </div>
       </form>
 
       {/* Sync Conflicts First */}

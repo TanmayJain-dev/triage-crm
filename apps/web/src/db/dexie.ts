@@ -416,6 +416,21 @@ export async function applyPushResults(
             await table.put({ ...local, version: res.newVersion });
           }
           await db.outbox.delete(res.opId);
+
+          // Rebase queued edits made on THIS device while this op was inFlight so rapid
+          // typing/drawing never self-conflicts with its own freshly accepted version.
+          const followUps = await db.outbox
+            .where('[entityType+entityId]')
+            .equals([op.entityType, op.entityId])
+            .toArray();
+          for (const followUp of followUps) {
+            const sameParentBase =
+              followUp.baseVersion === op.baseVersion ||
+              (op.baseVersion === 0 && followUp.baseVersion === 1);
+            if (followUp.inFlight === 0 && sameParentBase) {
+              await db.outbox.put({ ...followUp, baseVersion: res.newVersion });
+            }
+          }
         } else if (res.status === 'duplicate' || res.status === 'conflict') {
           await db.outbox.delete(res.opId);
         } else if (res.status === 'rejected') {

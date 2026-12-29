@@ -46,6 +46,13 @@ function addDays(date: Date, days: number): Date {
   return new Date(date.getTime() + days * 86_400_000);
 }
 
+function priorityLabel(priority: number): string {
+  if (priority >= 3) return 'High';
+  if (priority === 2) return 'Normal';
+  if (priority === 1) return 'Low';
+  return 'Backlog';
+}
+
 function formatShortDate(date: Date | string | null): string {
   if (!date) return '—';
   const d = typeof date === 'string' ? new Date(date) : date;
@@ -324,7 +331,7 @@ export function RoadmapView({
 
                       <div className="flex-1 relative h-7 flex items-center">
                         <div
-                          className="absolute h-6 rounded-[5px] flex items-center justify-between gap-1 px-2 text-xs truncate"
+                          className="absolute h-6 rounded-[5px] flex items-center gap-1.5 px-2 text-xs overflow-hidden"
                           style={{
                             left: `${leftPct}%`,
                             width: `${widthPct}%`,
@@ -333,61 +340,71 @@ export function RoadmapView({
                             borderLeft: `2px solid ${dotColor(item.bucket)}`,
                           }}
                         >
-                          <span className="flex items-center gap-1.5 min-w-0">
-                            {item.isMilestone && (
-                              <span
-                                className="w-2 h-2 rotate-45 inline-block shrink-0"
-                                style={{ backgroundColor: 'var(--t-accent)' }}
-                              />
-                            )}
-                            <span className="truncate" style={{ color: 'var(--t-ink-2)' }}>
-                              {item.status.replace('_', ' ')}
-                            </span>
-                          </span>
-
-                          <span className="hidden group-hover:flex items-center gap-0.5 shrink-0 font-mono-num text-[10px]">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onShiftDueDate(item, -7);
-                              }}
-                              className="px-1 rounded row-hover"
-                            >
-                              -1w
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onShiftDueDate(item, -1);
-                              }}
-                              className="px-1 rounded row-hover"
-                            >
-                              -1d
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onShiftDueDate(item, 1);
-                              }}
-                              className="px-1 rounded row-hover"
-                            >
-                              +1d
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onShiftDueDate(item, 7);
-                              }}
-                              className="px-1 rounded row-hover"
-                            >
-                              +1w
-                            </button>
+                          {item.isMilestone && (
+                            <span
+                              className="w-2 h-2 rotate-45 inline-block shrink-0"
+                              style={{ backgroundColor: 'var(--t-accent)' }}
+                            />
+                          )}
+                          <span className="truncate" style={{ color: 'var(--t-ink-2)' }}>
+                            {item.status.replace('_', ' ')}
                           </span>
                         </div>
+
+                        {/* Floating nudge toolbar anchored cleanly on row right so narrow pills never clip buttons */}
+                        <span
+                          className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5 font-mono-num text-[10px] rounded-[5px] px-1 py-0.5 absolute right-1 z-20"
+                          style={{
+                            backgroundColor: 'var(--t-elevated)',
+                            border: '1px solid var(--t-line-strong)',
+                            boxShadow: 'var(--t-shadow-modal)',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onShiftDueDate(item, -7);
+                            }}
+                            className="px-1.5 py-0.5 rounded row-hover cursor-pointer"
+                            aria-label="Shift due date back 1 week"
+                          >
+                            -1w
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onShiftDueDate(item, -1);
+                            }}
+                            className="px-1.5 py-0.5 rounded row-hover cursor-pointer"
+                            aria-label="Shift due date back 1 day"
+                          >
+                            -1d
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onShiftDueDate(item, 1);
+                            }}
+                            className="px-1.5 py-0.5 rounded row-hover cursor-pointer"
+                            aria-label="Shift due date forward 1 day"
+                          >
+                            +1d
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onShiftDueDate(item, 7);
+                            }}
+                            className="px-1.5 py-0.5 rounded row-hover cursor-pointer"
+                            aria-label="Shift due date forward 1 week"
+                          >
+                            +1w
+                          </button>
+                        </span>
                       </div>
                     </div>
                   );
@@ -400,9 +417,12 @@ export function RoadmapView({
 
       {/* KANBAN */}
       {tab === 'kanban' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-3.5">
-          {KANBAN_COLUMNS.map((col) => {
-            const colItems = activeItems.filter((i) => i.status === col.id);
+        <div className="overflow-x-auto subtle-scroll pb-1">
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-3 min-w-0 md:min-w-[920px]">
+            {KANBAN_COLUMNS.map((col) => {
+              const colItems = activeItems.filter((i) =>
+                col.id === 'todo' ? i.status === 'todo' || i.status === 'backlog' : i.status === col.id
+              );
             const isOver = dragOverCol === col.id;
             return (
               <div
@@ -468,6 +488,9 @@ export function RoadmapView({
                               style={{ backgroundColor: dotColor(item.bucket) }}
                             />
                             <span>{formatShortDate(item.dueAt)}</span>
+                            {item.status === 'backlog' && (
+                              <span className="ml-1 opacity-75">backlog</span>
+                            )}
                           </span>
 
                           {col.id !== 'done' && (
@@ -482,9 +505,10 @@ export function RoadmapView({
                                 const nextCol = KANBAN_COLUMNS[nextIdx];
                                 if (nextCol) onUpdateStatus(item, nextCol.id);
                               }}
-                              className="opacity-0 group-hover:opacity-100 px-1.5 py-0.5 rounded row-hover flex items-center gap-0.5"
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded row-hover flex items-center gap-0.5 cursor-pointer"
                               style={{ color: 'var(--t-ink-2)' }}
                               title="Move to next stage"
+                              aria-label="Move to next stage"
                             >
                               <ArrowRight size={11} strokeWidth={1.5} />
                             </button>
@@ -497,6 +521,7 @@ export function RoadmapView({
               </div>
             );
           })}
+          </div>
         </div>
       )}
 
@@ -550,6 +575,7 @@ export function RoadmapView({
                       }}
                       className="shrink-0 cursor-pointer"
                       style={{ color: isDone ? 'var(--t-ok)' : 'var(--t-ink-3)' }}
+                      aria-label={isDone ? 'Mark as incomplete' : 'Mark as complete'}
                     >
                       {isDone ? (
                         <CheckCircle2 size={15} strokeWidth={1.5} />
@@ -571,8 +597,8 @@ export function RoadmapView({
                     <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: dotColor(item.bucket) }} />
                     {item.bucket}
                   </span>
-                  <span className="col-span-1 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                    P{item.priority}
+                  <span className="col-span-1 text-xs" style={{ color: item.priority >= 3 ? 'var(--t-accent)' : 'var(--t-ink-3)' }}>
+                    {priorityLabel(item.priority)}
                   </span>
                   <span className="col-span-2 text-xs font-mono-num text-right" style={{ color: 'var(--t-ink-3)' }}>
                     {formatShortDate(item.dueAt)}

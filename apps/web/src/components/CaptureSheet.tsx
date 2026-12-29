@@ -1,8 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Plus, X } from 'lucide-react';
 import { BUCKETS, ITEM_KINDS, toLocalDateIso } from '@triage/shared';
 import type { Bucket, ItemKind } from '@triage/shared';
+import { Select } from './Select.tsx';
+
+const BUCKET_LABELS: Record<Bucket, string> = {
+  academic: 'Academics',
+  project: 'Engineering',
+  career: 'Career',
+  notice: 'Notices',
+  stash: 'Stash',
+  personal: 'Personal',
+};
 
 interface CaptureSheetProps {
   open: boolean;
@@ -45,6 +55,17 @@ export function CaptureSheet({ open, onClose, onCreateItem }: CaptureSheetProps)
   const selectableKinds = ITEM_KINDS.filter(
     (k): k is Exclude<ItemKind, 'conflict_review'> => k !== 'conflict_review'
   );
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   return (
     <AnimatePresence>
@@ -109,55 +130,54 @@ export function CaptureSheet({ open, onClose, onCreateItem }: CaptureSheetProps)
                 style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
               />
 
-              <div className="grid grid-cols-3 gap-2.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                 <div className="space-y-1">
-                  <label className="block" style={{ color: 'var(--t-ink-3)' }}>
+                  <span className="block" style={{ color: 'var(--t-ink-3)' }}>
                     Bucket
-                  </label>
-                  <select
+                  </span>
+                  <Select
                     value={bucket}
-                    onChange={(e) => setBucket(e.target.value as Bucket)}
-                    className="w-full h-8 px-2 rounded-[6px] capitalize"
-                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                  >
-                    {BUCKETS.map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(nextBucket) => setBucket(nextBucket)}
+                    options={BUCKETS.map((b) => ({
+                      value: b,
+                      label: BUCKET_LABELS[b],
+                    }))}
+                    ariaLabel="Bucket"
+                    className="w-full"
+                  />
                 </div>
 
                 <div className="space-y-1">
-                  <label className="block" style={{ color: 'var(--t-ink-3)' }}>
+                  <span className="block" style={{ color: 'var(--t-ink-3)' }}>
                     Type
-                  </label>
-                  <select
+                  </span>
+                  <Select
                     value={kind}
-                    onChange={(e) =>
-                      setKind(e.target.value as Exclude<ItemKind, 'conflict_review'>)
-                    }
-                    className="w-full h-8 px-2 rounded-[6px] capitalize"
-                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                  >
-                    {selectableKinds.map((k) => (
-                      <option key={k} value={k}>
-                        {k}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(nextKind) => setKind(nextKind)}
+                    options={selectableKinds.map((k) => ({
+                      value: k,
+                      label: k.charAt(0).toUpperCase() + k.slice(1),
+                    }))}
+                    ariaLabel="Type"
+                    className="w-full"
+                  />
                 </div>
 
                 <div className="space-y-1">
-                  <label className="block" style={{ color: 'var(--t-ink-3)' }}>
+                  <label htmlFor="capture-due-date" className="block" style={{ color: 'var(--t-ink-3)' }}>
                     Due date
                   </label>
                   <input
+                    id="capture-due-date"
                     type="date"
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
                     className="w-full h-8 px-2 rounded-[6px] font-mono-num"
-                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+                    style={{
+                      backgroundColor: 'var(--t-surface)',
+                      color: 'var(--t-ink-1)',
+                      border: '1px solid var(--t-line)',
+                    }}
                   />
                 </div>
               </div>
@@ -167,6 +187,8 @@ export function CaptureSheet({ open, onClose, onCreateItem }: CaptureSheetProps)
                   type="checkbox"
                   checked={isMilestone}
                   onChange={(e) => setIsMilestone(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded cursor-pointer"
+                  style={{ accentColor: 'var(--t-accent)' }}
                 />
                 <span>Mark as timeline milestone</span>
               </label>

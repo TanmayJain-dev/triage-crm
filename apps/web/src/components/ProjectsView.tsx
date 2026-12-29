@@ -1,24 +1,34 @@
-import { useMemo, useState } from 'react';
-import { motion } from 'motion/react';
+import { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Activity,
+  CheckCircle2,
+  Circle,
   ExternalLink,
+  FileText,
   FolderPlus,
+  Globe,
   LayoutGrid,
   List,
+  Monitor,
   Pencil,
   Plus,
+  RefreshCw,
+  Smartphone,
   Trash2,
   X,
 } from 'lucide-react';
-import { safeExternalUrl } from '@triage/shared';
-import type { Item, Project } from '@triage/shared';
+import { formatRelativeTime, isCanvasNote, safeExternalUrl } from '@triage/shared';
+import type { Item, Note, Project } from '@triage/shared';
+import { Select } from './Select.tsx';
 
 type ProjectsTab = 'directory' | 'analytics';
+type DrawerTab = 'overview' | 'notes' | 'tasks' | 'preview';
 
 interface ProjectsViewProps {
   projects: Project[];
   items: Item[];
+  notes: Note[];
   onCreateProject: (input: {
     name: string;
     domain: Project['domain'];
@@ -29,6 +39,11 @@ interface ProjectsViewProps {
   onUpdateProject: (project: Project, patch: Partial<Project>) => void;
   onDeleteProject: (project: Project) => void;
   onImportStarterRepos: () => Promise<void>;
+  onOpenNote: (noteId: string) => void;
+  onCreateNoteForProject: (project: Project, title: string) => Promise<string>;
+  onCreateTaskForProject: (project: Project, title: string) => void;
+  onToggleItemDone: (item: Item) => void;
+  onOpenItem: (itemId: string) => void;
 }
 
 const DOMAINS: Array<'all' | Project['domain']> = [
@@ -40,6 +55,21 @@ const DOMAINS: Array<'all' | Project['domain']> = [
   'personal',
 ];
 
+const DOMAIN_OPTIONS: Array<{ value: Project['domain']; label: string }> = [
+  { value: 'college', label: 'College' },
+  { value: 'engineering', label: 'Engineering' },
+  { value: 'career', label: 'Career' },
+  { value: 'freelance', label: 'Freelance' },
+  { value: 'personal', label: 'Personal' },
+];
+
+const STATUS_OPTIONS: Array<{ value: Project['status']; label: string }> = [
+  { value: 'active', label: 'Active' },
+  { value: 'paused', label: 'Paused' },
+  { value: 'shipped', label: 'Shipped' },
+  { value: 'archived', label: 'Archived' },
+];
+
 function statusColor(status: Project['status']): string {
   if (status === 'shipped') return 'var(--t-ok)';
   if (status === 'active') return 'var(--t-status-active)';
@@ -47,14 +77,28 @@ function statusColor(status: Project['status']): string {
   return 'var(--t-ink-3)';
 }
 
+function previewableHttpsUrl(raw: string | null | undefined): string | null {
+  const safe = safeExternalUrl(raw);
+  if (!safe) return null;
+  if (safe.startsWith('https://')) return safe;
+  return null;
+}
+
 export function ProjectsView({
   projects,
   items,
+  notes,
   onCreateProject,
   onUpdateProject,
   onDeleteProject,
   onImportStarterRepos,
+  onOpenNote,
+  onCreateNoteForProject,
+  onCreateTaskForProject,
+  onToggleItemDone,
+  onOpenItem,
 }: ProjectsViewProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [tab, setTab] = useState<ProjectsTab>('directory');
   const [domainFilter, setDomainFilter] = useState<'all' | Project['domain']>('all');
   const [layout, setLayout] = useState<'table' | 'grid'>('table');
@@ -63,11 +107,41 @@ export function ProjectsView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
 
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('overview');
+  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop');
+  const [previewKey, setPreviewKey] = useState(0);
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [newNoteTitle, setNewNoteTitle] = useState('');
+  const [drawerConfirmDelete, setDrawerConfirmDelete] = useState(false);
+
   const [name, setName] = useState('');
   const [domain, setDomain] = useState<Project['domain']>('engineering');
   const [repoUrl, setRepoUrl] = useState('');
   const [liveUrl, setLiveUrl] = useState('');
   const [status, setStatus] = useState<Project['status']>('active');
+
+  const selectedProject = useMemo(
+    () => projects.find((p) => !p.deletedAt && p.id === selectedProjectId) ?? null,
+    [projects, selectedProjectId]
+  );
+
+  useEffect(() => {
+    setDrawerConfirmDelete(false);
+    setNewTaskTitle('');
+    setNewNoteTitle('');
+  }, [selectedProjectId]);
+
+  useEffect(() => {
+    if (!selectedProject) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        setSelectedProjectId(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedProject]);
 
   const openItemsByProject = useMemo(() => {
     const map = new Map<string, number>();
@@ -80,12 +154,36 @@ export function ProjectsView({
     return map;
   }, [items]);
 
+  const notesByProject = useMemo(() => {
+    const map = new Map<string, Note[]>();
+    for (const n of notes) {
+      if (n.deletedAt || isCanvasNote(n) || !n.linkedProjectId) continue;
+      const list = map.get(n.linkedProjectId) ?? [];
+      list.push(n);
+      map.set(n.linkedProjectId, list);
+    }
+    return map;
+  }, [notes]);
+
   const activeProjects = useMemo(
     () =>
       projects.filter(
         (p) => !p.deletedAt && (domainFilter === 'all' || p.domain === domainFilter)
       ),
     [projects, domainFilter]
+  );
+
+  const selectedProjectTasks = useMemo(
+    () =>
+      selectedProject
+        ? items.filter((i) => !i.deletedAt && i.status !== 'archived' && i.projectId === selectedProject.id)
+        : [],
+    [items, selectedProject]
+  );
+
+  const selectedProjectNotes = useMemo(
+    () => (selectedProject ? notesByProject.get(selectedProject.id) ?? [] : []),
+    [notesByProject, selectedProject]
   );
 
   const openNewForm = () => {
@@ -106,6 +204,11 @@ export function ProjectsView({
     setLiveUrl(p.liveUrl ?? '');
     setStatus(p.status);
     setFormOpen(true);
+  };
+
+  const openProjectDrawer = (p: Project, initialTab: DrawerTab = 'overview') => {
+    setSelectedProjectId(p.id);
+    setDrawerTab(initialTab);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -133,6 +236,12 @@ export function ProjectsView({
     setFormOpen(false);
     setEditing(null);
   };
+
+  const selectedSafeRepo = selectedProject ? safeExternalUrl(selectedProject.repoUrl) : null;
+  const selectedSafeLive = selectedProject ? safeExternalUrl(selectedProject.liveUrl) : null;
+  const selectedIframeUrl = selectedProject ? previewableHttpsUrl(selectedProject.liveUrl) : null;
+  const selectedOpenCount = selectedProjectTasks.filter((i) => i.status !== 'done').length;
+  const selectedDoneCount = selectedProjectTasks.filter((i) => i.status === 'done').length;
 
   return (
     <div className="max-w-[1080px] mx-auto px-5 md:px-8 py-5 space-y-5">
@@ -264,7 +373,7 @@ export function ProjectsView({
           {formOpen && (
             <form
               onSubmit={handleSubmit}
-              className="rounded-[8px] p-4 space-y-3 specular-top"
+              className="rounded-[8px] p-4 space-y-3.5 specular-top"
               style={{
                 backgroundColor: 'var(--t-elevated)',
                 border: '1px solid var(--t-line-strong)',
@@ -275,68 +384,100 @@ export function ProjectsView({
                 <button
                   type="button"
                   onClick={() => setFormOpen(false)}
-                  className="p-1 cursor-pointer"
+                  className="p-1 rounded row-hover cursor-pointer"
                   style={{ color: 'var(--t-ink-3)' }}
+                  aria-label="Close project form"
                 >
                   <X size={14} strokeWidth={1.5} />
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                <input
-                  type="text"
-                  required
-                  placeholder="Project name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="h-8 px-2.5 rounded-[6px]"
-                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                />
-                <select
-                  value={domain}
-                  onChange={(e) => setDomain(e.target.value as Project['domain'])}
-                  className="h-8 px-2.5 rounded-[6px]"
-                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                >
-                  <option value="college">College</option>
-                  <option value="engineering">Engineering</option>
-                  <option value="career">Career</option>
-                  <option value="freelance">Freelance</option>
-                  <option value="personal">Personal</option>
-                </select>
-                <select
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value as Project['status'])}
-                  className="h-8 px-2.5 rounded-[6px]"
-                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                >
-                  <option value="active">Active</option>
-                  <option value="paused">Paused</option>
-                  <option value="shipped">Shipped</option>
-                  <option value="archived">Archived</option>
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="space-y-1">
+                  <label htmlFor="proj-name" className="block" style={{ color: 'var(--t-ink-3)' }}>
+                    Name
+                  </label>
+                  <input
+                    id="proj-name"
+                    type="text"
+                    required
+                    placeholder="Project name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-[6px]"
+                    style={{
+                      backgroundColor: 'var(--t-surface)',
+                      color: 'var(--t-ink-1)',
+                      border: '1px solid var(--t-line)',
+                    }}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="block" style={{ color: 'var(--t-ink-3)' }}>
+                    Domain
+                  </span>
+                  <Select
+                    value={domain}
+                    onChange={(nextDomain) => setDomain(nextDomain)}
+                    options={DOMAIN_OPTIONS}
+                    ariaLabel="Project domain"
+                    className="w-full"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="block" style={{ color: 'var(--t-ink-3)' }}>
+                    Status
+                  </span>
+                  <Select
+                    value={status}
+                    onChange={(nextStatus) => setStatus(nextStatus)}
+                    options={STATUS_OPTIONS}
+                    ariaLabel="Project status"
+                    className="w-full"
+                  />
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                <input
-                  type="url"
-                  placeholder="GitHub repository URL (https://...)"
-                  value={repoUrl}
-                  onChange={(e) => setRepoUrl(e.target.value)}
-                  className="h-8 px-2.5 rounded-[6px] font-mono-num"
-                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                />
-                <input
-                  type="url"
-                  placeholder="Live URL (https://...)"
-                  value={liveUrl}
-                  onChange={(e) => setLiveUrl(e.target.value)}
-                  className="h-8 px-2.5 rounded-[6px] font-mono-num"
-                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="space-y-1">
+                  <label htmlFor="proj-repo" className="block" style={{ color: 'var(--t-ink-3)' }}>
+                    GitHub repository
+                  </label>
+                  <input
+                    id="proj-repo"
+                    type="url"
+                    placeholder="https://github.com/..."
+                    value={repoUrl}
+                    onChange={(e) => setRepoUrl(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-[6px] font-mono-num"
+                    style={{
+                      backgroundColor: 'var(--t-surface)',
+                      color: 'var(--t-ink-1)',
+                      border: '1px solid var(--t-line)',
+                    }}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="proj-live" className="block" style={{ color: 'var(--t-ink-3)' }}>
+                    Live URL
+                  </label>
+                  <input
+                    id="proj-live"
+                    type="url"
+                    placeholder="https://..."
+                    value={liveUrl}
+                    onChange={(e) => setLiveUrl(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-[6px] font-mono-num"
+                    style={{
+                      backgroundColor: 'var(--t-surface)',
+                      color: 'var(--t-ink-1)',
+                      border: '1px solid var(--t-line)',
+                    }}
+                  />
+                </div>
               </div>
 
-              <div className="flex justify-end gap-2">
+              <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setFormOpen(false)}
@@ -395,6 +536,10 @@ export function ProjectsView({
                 </button>
               </div>
             </div>
+          ) : activeProjects.length === 0 ? (
+            <div className="py-12 text-center text-xs" style={{ color: 'var(--t-ink-3)' }}>
+              No projects in {domainFilter}.
+            </div>
           ) : layout === 'table' ? (
             <div className="overflow-x-auto subtle-scroll">
               <div className="min-w-[660px]" style={{ borderTop: '1px solid var(--t-line)' }}>
@@ -417,15 +562,36 @@ export function ProjectsView({
                     ? safeRepo.replace(/^https?:\/\/github\.com\//, '')
                     : project.localPath ?? project.slug;
                   const openCount = openItemsByProject.get(project.id) ?? 0;
+                  const linkedNotesCount = notesByProject.get(project.id)?.length ?? 0;
                   const confirming = confirmDeleteId === project.id;
 
                   return (
                     <div
                       key={project.id}
-                      className="group grid grid-cols-12 py-2.5 px-2 text-[13px] items-center row-hover"
-                      style={{ borderBottom: '1px solid var(--t-line)' }}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openProjectDrawer(project, 'overview')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openProjectDrawer(project, 'overview');
+                        }
+                      }}
+                      className="group grid grid-cols-12 py-2.5 px-2 text-[13px] items-center row-hover cursor-pointer"
+                      style={{
+                        borderBottom: '1px solid var(--t-line)',
+                        backgroundColor:
+                          selectedProjectId === project.id ? 'var(--t-active)' : 'transparent',
+                      }}
                     >
-                      <span className="col-span-3 font-medium truncate pr-2">{project.name}</span>
+                      <span className="col-span-3 min-w-0 pr-2">
+                        <span className="block font-medium truncate">{project.name}</span>
+                        {linkedNotesCount > 0 && (
+                          <span className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                            {linkedNotesCount} {linkedNotesCount === 1 ? 'note' : 'notes'}
+                          </span>
+                        )}
+                      </span>
                       <span className="col-span-2 text-xs capitalize" style={{ color: 'var(--t-ink-2)' }}>
                         {project.domain}
                       </span>
@@ -435,6 +601,7 @@ export function ProjectsView({
                             href={safeRepo}
                             target="_blank"
                             rel="noreferrer noopener"
+                            onClick={(e) => e.stopPropagation()}
                             className="hover:underline"
                             style={{ color: 'var(--t-ink-3)' }}
                           >
@@ -456,17 +623,21 @@ export function ProjectsView({
                       >
                         {project.status}
                       </span>
-                      <span className="col-span-1 flex items-center justify-end gap-1.5">
+                      <span
+                        className="col-span-1 flex items-center justify-end gap-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         {safeLive && (
-                          <a
-                            href={safeLive}
-                            target="_blank"
-                            rel="noreferrer noopener"
+                          <button
+                            type="button"
+                            onClick={() => openProjectDrawer(project, 'preview')}
                             style={{ color: 'var(--t-ink-2)' }}
-                            title={`Open ${project.name}`}
+                            className="p-0.5 rounded row-hover cursor-pointer"
+                            title={`Preview ${project.name}`}
+                            aria-label={`Preview ${project.name}`}
                           >
-                            <ExternalLink size={13} strokeWidth={1.5} />
-                          </a>
+                            <Globe size={13} strokeWidth={1.5} />
+                          </button>
                         )}
                         {confirming ? (
                           <button
@@ -474,6 +645,7 @@ export function ProjectsView({
                             onClick={() => {
                               onDeleteProject(project);
                               setConfirmDeleteId(null);
+                              if (selectedProjectId === project.id) setSelectedProjectId(null);
                             }}
                             className="px-1.5 py-0.5 rounded text-[11px] font-medium cursor-pointer"
                             style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
@@ -488,6 +660,7 @@ export function ProjectsView({
                               style={{ color: 'var(--t-ink-3)' }}
                               className="opacity-0 group-hover:opacity-100 focus:opacity-100 cursor-pointer"
                               title="Edit project"
+                              aria-label={`Edit ${project.name}`}
                             >
                               <Pencil size={13} strokeWidth={1.5} />
                             </button>
@@ -497,6 +670,7 @@ export function ProjectsView({
                               style={{ color: 'var(--t-ink-3)' }}
                               className="opacity-0 group-hover:opacity-100 focus:opacity-100 cursor-pointer"
                               title="Delete project"
+                              aria-label={`Delete ${project.name}`}
                             >
                               <Trash2 size={13} strokeWidth={1.5} />
                             </button>
@@ -514,13 +688,24 @@ export function ProjectsView({
                 const safeRepo = safeExternalUrl(project.repoUrl);
                 const safeLive = safeExternalUrl(project.liveUrl);
                 const openCount = openItemsByProject.get(project.id) ?? 0;
+                const linkedNotesCount = notesByProject.get(project.id)?.length ?? 0;
+                const confirming = confirmDeleteId === project.id;
                 return (
                   <div
                     key={project.id}
-                    className="group rounded-[8px] p-4 space-y-3 specular-top"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => openProjectDrawer(project, 'overview')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openProjectDrawer(project, 'overview');
+                      }
+                    }}
+                    className="group rounded-[8px] p-4 space-y-3 specular-top cursor-pointer row-hover"
                     style={{
                       backgroundColor: 'var(--t-elevated)',
-                      border: '1px solid var(--t-line)',
+                      border: `1px solid ${selectedProjectId === project.id ? 'var(--t-line-strong)' : 'var(--t-line)'}`,
                     }}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -528,29 +713,55 @@ export function ProjectsView({
                         <div className="text-[14px] font-medium truncate">{project.name}</div>
                         <div className="text-xs capitalize" style={{ color: statusColor(project.status) }}>
                           {project.domain} · {project.status} · {openCount} open
+                          {linkedNotesCount > 0 ? ` · ${linkedNotesCount} notes` : ''}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditForm(project)}
-                          style={{ color: 'var(--t-ink-3)' }}
-                          className="cursor-pointer"
-                        >
-                          <Pencil size={13} strokeWidth={1.5} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteProject(project)}
-                          style={{ color: 'var(--t-ink-3)' }}
-                          className="cursor-pointer"
-                        >
-                          <Trash2 size={13} strokeWidth={1.5} />
-                        </button>
+                      <div
+                        className="flex items-center gap-1.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {confirming ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDeleteProject(project);
+                              setConfirmDeleteId(null);
+                              if (selectedProjectId === project.id) setSelectedProjectId(null);
+                            }}
+                            className="px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer"
+                            style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+                          >
+                            Delete
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditForm(project)}
+                              style={{ color: 'var(--t-ink-3)' }}
+                              className="p-0.5 rounded row-hover cursor-pointer"
+                              aria-label={`Edit ${project.name}`}
+                            >
+                              <Pencil size={13} strokeWidth={1.5} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(project.id)}
+                              style={{ color: 'var(--t-ink-3)' }}
+                              className="p-0.5 rounded row-hover cursor-pointer"
+                              aria-label={`Delete ${project.name}`}
+                            >
+                              <Trash2 size={13} strokeWidth={1.5} />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3 text-xs font-mono-num">
+                    <div
+                      className="flex items-center gap-3 text-xs font-mono-num"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       {safeRepo && (
                         <a
                           href={safeRepo}
@@ -563,14 +774,25 @@ export function ProjectsView({
                         </a>
                       )}
                       {safeLive && (
+                        <button
+                          type="button"
+                          onClick={() => openProjectDrawer(project, 'preview')}
+                          className="flex items-center gap-1 hover:underline cursor-pointer"
+                          style={{ color: 'var(--t-ink-1)' }}
+                        >
+                          <Globe size={11} strokeWidth={1.5} />
+                          <span>Preview</span>
+                        </button>
+                      )}
+                      {safeLive && (
                         <a
                           href={safeLive}
                           target="_blank"
                           rel="noreferrer noopener"
-                          className="flex items-center gap-1 hover:underline"
-                          style={{ color: 'var(--t-ink-1)' }}
+                          className="flex items-center gap-1 hover:underline ml-auto"
+                          style={{ color: 'var(--t-ink-3)' }}
+                          aria-label={`Open ${project.name} in new tab`}
                         >
-                          <span>Live</span>
                           <ExternalLink size={11} strokeWidth={1.5} />
                         </a>
                       )}
@@ -582,6 +804,532 @@ export function ProjectsView({
           )}
         </>
       )}
+
+      {/* Project Detail Slide-Over Drawer (Overview | Notes | Tasks | Live preview) */}
+      <AnimatePresence>
+        {selectedProject && (
+          <motion.div
+            initial={prefersReducedMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.12 }}
+            className="fixed top-0 md:top-12 bottom-0 inset-x-0 z-[1200] flex justify-end"
+            style={{ backgroundColor: 'var(--t-overlay)' }}
+            onClick={() => setSelectedProjectId(null)}
+          >
+            <motion.aside
+              initial={prefersReducedMotion ? false : { x: 28, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { x: 28, opacity: 0 }}
+              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              onClick={(e) => e.stopPropagation()}
+              className={`h-full w-full flex flex-col ${
+                drawerTab === 'preview' ? 'max-w-[780px]' : 'max-w-[540px]'
+              }`}
+              style={{
+                backgroundColor: 'var(--t-elevated)',
+                borderLeft: '1px solid var(--t-line-strong)',
+                boxShadow: 'var(--t-shadow-drawer)',
+              }}
+            >
+              <div
+                className="px-5 pt-4 pb-0 space-y-3 shrink-0"
+                style={{ borderBottom: '1px solid var(--t-line)' }}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h2 className="text-[17px] font-semibold tracking-[-0.02em] truncate m-0">
+                      {selectedProject.name}
+                    </h2>
+                    <div className="text-xs capitalize mt-0.5 flex items-center gap-2" style={{ color: 'var(--t-ink-3)' }}>
+                      <span>{selectedProject.domain}</span>
+                      <span>·</span>
+                      <span style={{ color: statusColor(selectedProject.status) }}>
+                        {selectedProject.status}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProjectId(null)}
+                    className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover cursor-pointer shrink-0"
+                    style={{ color: 'var(--t-ink-3)' }}
+                    aria-label="Close project details"
+                  >
+                    <X size={15} strokeWidth={1.5} />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-5 text-xs overflow-x-auto subtle-scroll">
+                  {(
+                    [
+                      { id: 'overview', label: 'Overview' },
+                      { id: 'notes', label: `Notes (${selectedProjectNotes.length})` },
+                      { id: 'tasks', label: `Tasks (${selectedOpenCount})` },
+                      { id: 'preview', label: 'Live preview' },
+                    ] as Array<{ id: DrawerTab; label: string }>
+                  ).map((t) => {
+                    const active = drawerTab === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setDrawerTab(t.id)}
+                        className="relative pb-2.5 whitespace-nowrap cursor-pointer"
+                        style={{
+                          color: active ? 'var(--t-ink-1)' : 'var(--t-ink-3)',
+                          fontWeight: active ? 500 : 400,
+                        }}
+                      >
+                        {t.label}
+                        {active && (
+                          <motion.span
+                            layoutId="project-drawer-tab"
+                            className="absolute left-0 right-0 bottom-0 h-[2px]"
+                            style={{ backgroundColor: 'var(--t-ink-1)' }}
+                            transition={{ duration: 0.14 }}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto subtle-scroll p-5 flex flex-col">
+                {drawerTab === 'overview' && (
+                  <div className="space-y-5 text-xs">
+                    <div className="grid grid-cols-3 gap-2.5">
+                      <div className="rounded-[7px] p-3 space-y-0.5" style={{ backgroundColor: 'var(--t-surface)' }}>
+                        <div style={{ color: 'var(--t-ink-3)' }}>Open tasks</div>
+                        <div className="text-[18px] font-semibold font-mono-num">{selectedOpenCount}</div>
+                      </div>
+                      <div className="rounded-[7px] p-3 space-y-0.5" style={{ backgroundColor: 'var(--t-surface)' }}>
+                        <div style={{ color: 'var(--t-ink-3)' }}>Done</div>
+                        <div className="text-[18px] font-semibold font-mono-num">{selectedDoneCount}</div>
+                      </div>
+                      <div className="rounded-[7px] p-3 space-y-0.5" style={{ backgroundColor: 'var(--t-surface)' }}>
+                        <div style={{ color: 'var(--t-ink-3)' }}>Notes</div>
+                        <div className="text-[18px] font-semibold font-mono-num">{selectedProjectNotes.length}</div>
+                      </div>
+                    </div>
+
+                    <div style={{ borderTop: '1px solid var(--t-line)' }}>
+                      <div
+                        className="py-2.5 flex items-center justify-between gap-3"
+                        style={{ borderBottom: '1px solid var(--t-line)' }}
+                      >
+                        <span style={{ color: 'var(--t-ink-3)' }}>Repository</span>
+                        {selectedSafeRepo ? (
+                          <a
+                            href={selectedSafeRepo}
+                            target="_blank"
+                            rel="noreferrer noopener"
+                            className="inline-flex items-center gap-1 font-mono-num truncate hover:underline"
+                            style={{ color: 'var(--t-ink-1)' }}
+                          >
+                            <span className="truncate max-w-[260px]">
+                              {selectedSafeRepo.replace(/^https?:\/\/github\.com\//, '')}
+                            </span>
+                            <ExternalLink size={11} strokeWidth={1.5} className="shrink-0" />
+                          </a>
+                        ) : (
+                          <span style={{ color: 'var(--t-ink-3)' }}>Not linked</span>
+                        )}
+                      </div>
+
+                      <div
+                        className="py-2.5 flex items-center justify-between gap-3"
+                        style={{ borderBottom: '1px solid var(--t-line)' }}
+                      >
+                        <span style={{ color: 'var(--t-ink-3)' }}>Live URL</span>
+                        {selectedSafeLive ? (
+                          <div className="flex items-center gap-2 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => setDrawerTab('preview')}
+                              className="truncate max-w-[220px] font-mono-num hover:underline cursor-pointer"
+                              style={{ color: 'var(--t-accent)' }}
+                            >
+                              {selectedSafeLive.replace(/^https?:\/\//, '')}
+                            </button>
+                            <a
+                              href={selectedSafeLive}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              style={{ color: 'var(--t-ink-2)' }}
+                              aria-label="Open live site in new tab"
+                            >
+                              <ExternalLink size={11} strokeWidth={1.5} />
+                            </a>
+                          </div>
+                        ) : (
+                          <span style={{ color: 'var(--t-ink-3)' }}>Not deployed yet</span>
+                        )}
+                      </div>
+
+                      <div
+                        className="py-2.5 flex items-center justify-between gap-3"
+                        style={{ borderBottom: '1px solid var(--t-line)' }}
+                      >
+                        <span style={{ color: 'var(--t-ink-3)' }}>Updated</span>
+                        <span className="font-mono-num" style={{ color: 'var(--t-ink-2)' }}>
+                          {formatRelativeTime(selectedProject.updatedAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-2">
+                      {selectedSafeLive && (
+                        <button
+                          type="button"
+                          onClick={() => setDrawerTab('preview')}
+                          className="h-8 px-3.5 rounded-[7px] flex items-center gap-1.5 font-medium cursor-pointer"
+                          style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                        >
+                          <Globe size={13} strokeWidth={1.5} />
+                          <span>Open live preview</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openEditForm(selectedProject)}
+                        className="h-8 px-3 rounded-[7px] flex items-center gap-1.5 row-hover cursor-pointer"
+                        style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+                      >
+                        <Pencil size={13} strokeWidth={1.5} />
+                        <span>Edit</span>
+                      </button>
+                      {drawerConfirmDelete ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteProject(selectedProject);
+                            setSelectedProjectId(null);
+                          }}
+                          className="h-8 px-3 rounded-[7px] font-medium ml-auto cursor-pointer"
+                          style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+                        >
+                          Confirm delete
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setDrawerConfirmDelete(true)}
+                          className="h-8 px-3 rounded-[7px] flex items-center gap-1.5 row-hover ml-auto cursor-pointer"
+                          style={{ color: 'var(--t-danger)' }}
+                        >
+                          <Trash2 size={13} strokeWidth={1.5} />
+                          <span>Delete</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {drawerTab === 'notes' && (
+                  <div className="space-y-4">
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const title = newNoteTitle.trim() || `${selectedProject.name} notes`;
+                        const id = await onCreateNoteForProject(selectedProject, title);
+                        setNewNoteTitle('');
+                        setSelectedProjectId(null);
+                        onOpenNote(id);
+                      }}
+                      className="flex items-center gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={newNoteTitle}
+                        onChange={(e) => setNewNoteTitle(e.target.value)}
+                        placeholder={`New note for ${selectedProject.name}…`}
+                        className="flex-1 h-8 px-2.5 rounded-[6px] text-xs"
+                        style={{
+                          backgroundColor: 'var(--t-surface)',
+                          color: 'var(--t-ink-1)',
+                          border: '1px solid var(--t-line)',
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        className="h-8 px-3 rounded-[6px] flex items-center gap-1 text-xs font-medium cursor-pointer shrink-0"
+                        style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                      >
+                        <Plus size={13} strokeWidth={1.75} />
+                        <span>New note</span>
+                      </button>
+                    </form>
+
+                    {selectedProjectNotes.length === 0 ? (
+                      <div className="py-12 text-center text-xs" style={{ color: 'var(--t-ink-3)' }}>
+                        No notes linked yet. Create one above to start documenting this project.
+                      </div>
+                    ) : (
+                      <div style={{ borderTop: '1px solid var(--t-line)' }}>
+                        {selectedProjectNotes.map((note) => (
+                          <button
+                            key={note.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedProjectId(null);
+                              onOpenNote(note.id);
+                            }}
+                            className="w-full px-2 py-2.5 flex items-center justify-between gap-3 text-left row-hover cursor-pointer"
+                            style={{ borderBottom: '1px solid var(--t-line)' }}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <FileText size={14} strokeWidth={1.5} style={{ color: 'var(--t-ink-3)' }} className="shrink-0" />
+                              <span className="text-[13px] truncate" style={{ color: 'var(--t-ink-1)' }}>
+                                {note.title}
+                              </span>
+                            </span>
+                            <span className="text-[11px] font-mono-num shrink-0" style={{ color: 'var(--t-ink-3)' }}>
+                              {formatRelativeTime(note.updatedAt)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {drawerTab === 'tasks' && (
+                  <div className="space-y-4">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!newTaskTitle.trim()) return;
+                        onCreateTaskForProject(selectedProject, newTaskTitle.trim());
+                        setNewTaskTitle('');
+                      }}
+                      className="flex items-center gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={newTaskTitle}
+                        onChange={(e) => setNewTaskTitle(e.target.value)}
+                        placeholder={`Add a task for ${selectedProject.name}…`}
+                        className="flex-1 h-8 px-2.5 rounded-[6px] text-xs"
+                        style={{
+                          backgroundColor: 'var(--t-surface)',
+                          color: 'var(--t-ink-1)',
+                          border: '1px solid var(--t-line)',
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        disabled={!newTaskTitle.trim()}
+                        className="h-8 px-3 rounded-[6px] flex items-center gap-1 text-xs font-medium cursor-pointer disabled:opacity-45 shrink-0"
+                        style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                      >
+                        <Plus size={13} strokeWidth={1.75} />
+                        <span>Add</span>
+                      </button>
+                    </form>
+
+                    {selectedProjectTasks.length === 0 ? (
+                      <div className="py-12 text-center text-xs" style={{ color: 'var(--t-ink-3)' }}>
+                        No tasks linked to this project yet.
+                      </div>
+                    ) : (
+                      <div style={{ borderTop: '1px solid var(--t-line)' }}>
+                        {selectedProjectTasks.map((item) => {
+                          const isDone = item.status === 'done';
+                          return (
+                            <div
+                              key={item.id}
+                              onClick={() => {
+                                setSelectedProjectId(null);
+                                onOpenItem(item.id);
+                              }}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setSelectedProjectId(null);
+                                  onOpenItem(item.id);
+                                }
+                              }}
+                              className="px-2 py-2.5 flex items-center justify-between gap-3 row-hover cursor-pointer"
+                              style={{ borderBottom: '1px solid var(--t-line)' }}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <button
+                                  type="button"
+                                  aria-label={isDone ? 'Mark as incomplete' : 'Mark as complete'}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onToggleItemDone(item);
+                                  }}
+                                  className="shrink-0 cursor-pointer"
+                                  style={{ color: isDone ? 'var(--t-ok)' : 'var(--t-ink-3)' }}
+                                >
+                                  {isDone ? (
+                                    <CheckCircle2 size={15} strokeWidth={1.5} />
+                                  ) : (
+                                    <Circle size={15} strokeWidth={1.5} />
+                                  )}
+                                </button>
+                                <span
+                                  className={`text-[13px] truncate ${isDone ? 'line-through' : ''}`}
+                                  style={{ color: isDone ? 'var(--t-ink-3)' : 'var(--t-ink-1)' }}
+                                >
+                                  {item.title}
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-mono-num shrink-0" style={{ color: 'var(--t-ink-3)' }}>
+                                {item.status.replace('_', ' ')}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {drawerTab === 'preview' && (
+                  <div className="flex-1 min-h-[420px] flex flex-col space-y-3">
+                    {selectedIframeUrl ? (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div
+                            className="inline-flex rounded-[6px] p-0.5"
+                            style={{ backgroundColor: 'var(--t-surface)' }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setPreviewViewport('desktop')}
+                              className="h-6 px-2 rounded flex items-center gap-1 cursor-pointer"
+                              style={{
+                                backgroundColor:
+                                  previewViewport === 'desktop' ? 'var(--t-elevated)' : 'transparent',
+                                color:
+                                  previewViewport === 'desktop' ? 'var(--t-ink-1)' : 'var(--t-ink-3)',
+                              }}
+                            >
+                              <Monitor size={12} strokeWidth={1.5} />
+                              <span>Desktop</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewViewport('mobile')}
+                              className="h-6 px-2 rounded flex items-center gap-1 cursor-pointer"
+                              style={{
+                                backgroundColor:
+                                  previewViewport === 'mobile' ? 'var(--t-elevated)' : 'transparent',
+                                color:
+                                  previewViewport === 'mobile' ? 'var(--t-ink-1)' : 'var(--t-ink-3)',
+                              }}
+                            >
+                              <Smartphone size={12} strokeWidth={1.5} />
+                              <span>390px</span>
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewKey((k) => k + 1)}
+                              className="h-7 px-2 rounded-[6px] flex items-center gap-1 row-hover cursor-pointer"
+                              style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-2)' }}
+                              aria-label="Reload preview"
+                            >
+                              <RefreshCw size={12} strokeWidth={1.5} />
+                              <span>Reload</span>
+                            </button>
+                            <a
+                              href={selectedIframeUrl}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              className="h-7 px-2.5 rounded-[6px] flex items-center gap-1 font-medium"
+                              style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                            >
+                              <span>Open in new tab</span>
+                              <ExternalLink size={11} strokeWidth={1.75} />
+                            </a>
+                          </div>
+                        </div>
+
+                        <div
+                          className="flex-1 min-h-[380px] rounded-[8px] overflow-hidden flex justify-center p-0"
+                          style={{
+                            border: '1px solid var(--t-line-strong)',
+                            backgroundColor: 'var(--t-sidebar)',
+                          }}
+                        >
+                          <iframe
+                            key={`${selectedIframeUrl}-${previewKey}`}
+                            src={selectedIframeUrl}
+                            title={`${selectedProject.name} live preview`}
+                            loading="lazy"
+                            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                            referrerPolicy="no-referrer"
+                            className="h-full bg-white transition-all duration-150"
+                            style={{
+                              width: previewViewport === 'mobile' ? '390px' : '100%',
+                              maxWidth: '100%',
+                              border: 'none',
+                            }}
+                          />
+                        </div>
+
+                        <p className="text-[11px] m-0" style={{ color: 'var(--t-ink-3)' }}>
+                          Some deployed sites send frame-blocking headers and appear blank inside an
+                          embed. Use Open in new tab whenever a preview refuses to load.
+                        </p>
+                      </>
+                    ) : (
+                      <div
+                        className="flex-1 rounded-[8px] flex flex-col items-center justify-center p-8 text-center gap-3"
+                        style={{ border: '1px dashed var(--t-line-strong)' }}
+                      >
+                        <Globe size={20} strokeWidth={1.5} style={{ color: 'var(--t-ink-3)' }} />
+                        <div className="space-y-1">
+                          <div className="text-sm font-medium">
+                            {selectedSafeLive
+                              ? 'Preview requires an HTTPS URL'
+                              : 'No live URL configured'}
+                          </div>
+                          <p className="text-xs m-0 max-w-xs" style={{ color: 'var(--t-ink-3)' }}>
+                            {selectedSafeLive
+                              ? 'Non-HTTPS links open safely in a new tab instead of embedding.'
+                              : 'Edit this project to add its deployed https:// link for live previews.'}
+                          </p>
+                        </div>
+                        {selectedSafeLive ? (
+                          <a
+                            href={selectedSafeLive}
+                            target="_blank"
+                            rel="noreferrer noopener"
+                            className="h-8 px-3.5 rounded-[7px] text-xs font-medium inline-flex items-center gap-1.5"
+                            style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                          >
+                            <span>Open in new tab</span>
+                            <ExternalLink size={12} strokeWidth={1.5} />
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openEditForm(selectedProject)}
+                            className="h-8 px-3.5 rounded-[7px] text-xs font-medium cursor-pointer"
+                            style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                          >
+                            Add live URL
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </motion.aside>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

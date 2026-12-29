@@ -260,11 +260,15 @@ export function SettingsDrawer({
                 <div className="flex gap-2">
                   <input
                     type="password"
-                    placeholder="Paste access token (kept in memory only)"
+                    placeholder="Paste Drive access token"
                     value={driveTokenInput}
                     onChange={(e) => setDriveTokenInput(e.target.value)}
-                    className="flex-1 h-8 px-2.5 rounded-[6px] font-mono-num text-xs"
-                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-[6px] font-mono-num text-xs"
+                    style={{
+                      backgroundColor: 'var(--t-surface)',
+                      color: 'var(--t-ink-1)',
+                      border: '1px solid var(--t-line)',
+                    }}
                   />
                   <button
                     type="button"
@@ -278,12 +282,15 @@ export function SettingsDrawer({
                         setDriveConnected(false);
                       }
                     }}
-                    className="h-8 px-3 rounded-[6px] font-medium cursor-pointer"
+                    className="h-8 px-3 rounded-[6px] font-medium cursor-pointer shrink-0"
                     style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
                   >
                     {driveConnected ? 'Clear' : 'Set'}
                   </button>
                 </div>
+                <p className="text-[11px] m-0" style={{ color: 'var(--t-ink-3)' }}>
+                  Kept in memory for this session only.
+                </p>
               </section>
 
               <section className="space-y-2 text-xs">
@@ -379,7 +386,7 @@ export function SettingsDrawer({
               )}
             </div>
 
-            <div className="pt-4 text-[11px]" style={{ color: 'var(--t-ink-3)' }}>
+            <div className="pt-5 pb-4 text-[11px]" style={{ color: 'var(--t-ink-3)' }}>
               Triage · Offline-first personal workspace
             </div>
           </motion.div>

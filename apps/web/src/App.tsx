@@ -109,6 +109,7 @@ export function App() {
   });
   const [offlineOverride, setOfflineOverride] = useState<boolean>(false);
   const syncInFlightRef = useRef<boolean>(false);
+  const syncQueuedRef = useRef<boolean>(false);
   const retryAfterUntilRef = useRef<number>(0);
   const gChordRef = useRef<number>(0);
 
@@ -146,6 +147,17 @@ export function App() {
       meta.setAttribute('content', theme === 'obsidian' ? '#0f0e0d' : '#faf8f4');
     }
   }, [theme]);
+
+  // Auto-close mobile nav drawer if window widens to desktop docked sidebar breakpoint
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth >= 1024) {
+        setMobileDrawerOpen(false);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // Auto-collapse main sidebar when entering Notes or Canvas to avoid double sidebars on 1366px
   const navigateToView = useCallback((nextView: NavView) => {
@@ -194,12 +206,15 @@ export function App() {
 
   const syncWithServer = useCallback(async () => {
     if (
-      syncInFlightRef.current ||
       authStatus.mode !== 'live' ||
       !authStatus.authenticated ||
       !navigator.onLine ||
       Date.now() < retryAfterUntilRef.current
     ) {
+      return;
+    }
+    if (syncInFlightRef.current) {
+      syncQueuedRef.current = true;
       return;
     }
     syncInFlightRef.current = true;
@@ -288,6 +303,10 @@ export function App() {
     } finally {
       syncInFlightRef.current = false;
       setIsSyncing(false);
+      if (syncQueuedRef.current && Date.now() >= retryAfterUntilRef.current && navigator.onLine) {
+        syncQueuedRef.current = false;
+        void syncWithServer();
+      }
     }
   }, [authStatus.mode, authStatus.authenticated, reloadLocalState, showToast]);
 
@@ -608,6 +627,21 @@ export function App() {
 
   const handleSimulateConflict = async () => {
     const targetNote = notes.find((n) => !isCanvasNote(n));
+    const targetEntityId = targetNote?.id ?? null;
+    if (
+      targetEntityId &&
+      items.some(
+        (i) =>
+          !i.deletedAt &&
+          i.kind === 'conflict_review' &&
+          i.status !== 'done' &&
+          i.conflictDetails?.entityId === targetEntityId
+      )
+    ) {
+      navigateToView('attention');
+      showToast('A conflict card for this note is already open.');
+      return;
+    }
     const conflictId = newId();
     await mutateLocalEntity(
       'item',
@@ -629,7 +663,7 @@ export function App() {
         sourceRef: { simulated: true },
         conflictDetails: {
           entityType: 'note',
-          entityId: targetNote?.id ?? newId(),
+          entityId: targetEntityId ?? newId(),
           reason: 'version_mismatch',
           serverVersion: (targetNote?.version ?? 1) + 1,
           serverSnapshot: {
@@ -649,12 +683,75 @@ export function App() {
   };
 
   // ---------- Notes & Canvas CRUD ----------
-  const handleSaveNote = async (note: Note, patch: Partial<Note>) => {
-    const fresh = (await db.notes.get(note.id)) ?? note;
-    await mutateLocalEntity('note', fresh.id, 'upsert', patch as Record<string, unknown>, fresh.version);
-    await reloadLocalState();
-    void syncWithServer();
-  };
+  const handleSaveNote = useCallback(
+    async (note: Note, patch: Partial<Note>) => {
+      const fresh = (await db.notes.get(note.id)) ?? note;
+      await mutateLocalEntity('note', fresh.id, 'upsert', patch as Record<string, unknown>, fresh.version);
+      await reloadLocalState();
+      void syncWithServer();
+    },
+    [reloadLocalState, syncWithServer]
+  );
+
+  const handleCreateNoteForProject = useCallback(
+    async (project: Project, title: string): Promise<string> => {
+      const id = newId();
+      await mutateLocalEntity(
+        'note',
+        id,
+        'upsert',
+        {
+          title,
+          folder: 'Projects',
+          bodyMd: `# ${title}\n\n`,
+          linkedItemId: null,
+          linkedProjectId: project.id,
+          triageHash: null,
+        },
+        0
+      );
+      await reloadLocalState();
+      void syncWithServer();
+      return id;
+    },
+    [reloadLocalState, syncWithServer]
+  );
+
+  const handleCreateTaskForProject = useCallback(
+    async (project: Project, title: string) => {
+      const id = newId();
+      await mutateLocalEntity(
+        'item',
+        id,
+        'upsert',
+        {
+          bucket:
+            project.domain === 'college'
+              ? 'academic'
+              : project.domain === 'career' || project.domain === 'freelance'
+                ? 'career'
+                : 'project',
+          kind: 'task',
+          status: 'todo',
+          title,
+          bodyMd: '',
+          projectId: project.id,
+          subjectCode: null,
+          priority: 2,
+          startAt: new Date().toISOString(),
+          dueAt: null,
+          isMilestone: false,
+          tags: [],
+          sourceRef: { projectId: project.id },
+          conflictDetails: null,
+        },
+        0
+      );
+      await reloadLocalState();
+      void syncWithServer();
+    },
+    [reloadLocalState, syncWithServer]
+  );
 
   const handleCreateNote = async (title: string, folder: string): Promise<string> => {
     const id = newId();
@@ -1184,7 +1281,7 @@ export function App() {
               <Suspense
                 fallback={
                   <div className="p-8 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                    Loading Canvas Studio...
+                    Loading Canvas...
                   </div>
                 }
               >
@@ -1195,7 +1292,7 @@ export function App() {
                   theme={theme}
                   initialCanvasId={activeCanvasId}
                   onCreateCanvas={handleCreateCanvas}
-                  onSaveCanvasNote={(note, patch) => handleSaveNote(note, patch)}
+                  onSaveCanvasNote={handleSaveNote}
                   onDeleteCanvasNote={(note) => void handleDeleteNote(note)}
                   onNavigateLinkedEntity={(entityType, entityId) => {
                     if (entityType === 'item') {
@@ -1217,10 +1314,25 @@ export function App() {
               <ProjectsView
                 projects={projects}
                 items={items}
+                notes={notes}
                 onCreateProject={(input) => void handleCreateProject(input)}
                 onUpdateProject={(project, patch) => void handleUpdateProject(project, patch)}
                 onDeleteProject={(project) => void handleDeleteProject(project)}
                 onImportStarterRepos={handleImportStarterRepos}
+                onOpenNote={(noteId) => {
+                  setActiveNoteId(noteId);
+                  navigateToView('notes');
+                }}
+                onCreateNoteForProject={handleCreateNoteForProject}
+                onCreateTaskForProject={(project, title) => void handleCreateTaskForProject(project, title)}
+                onToggleItemDone={(item) =>
+                  void handleUpdateItem(item, { status: item.status === 'done' ? 'todo' : 'done' })
+                }
+                onOpenItem={(itemId) => {
+                  setSelectedId(itemId);
+                  navigateToView('today');
+                  setInspectorOpen(true);
+                }}
               />
             )}
           </div>
@@ -1305,7 +1417,7 @@ export function App() {
           >
             {[
               { label: 'Roadmap', icon: GanttChart, onRun: () => navigateToView('roadmap') },
-              { label: 'Canvas Studio', icon: PenTool, onRun: () => navigateToView('canvas') },
+              { label: 'Canvas', icon: PenTool, onRun: () => navigateToView('canvas') },
               { label: 'Projects', icon: FolderKanban, onRun: () => navigateToView('projects') },
               {
                 label: 'Settings',
@@ -1454,6 +1566,7 @@ export function App() {
           setAiInitialText(txt ?? '');
           setAiModalOpen(true);
         }}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
       {/* Lazy-Loaded Opt-In AI Console */}

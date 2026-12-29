@@ -32,8 +32,35 @@ import {
 } from '@triage/shared';
 import type { Item, Note, Project } from '@triage/shared';
 import { getDraft, getNoteById, saveDraftStrict } from '../db/dexie.ts';
+import { Select } from './Select.tsx';
 
 const CANVAS_SYNC_LIMIT_BYTES = 240_000; // Matches NoteSchema 250_000 char ceiling safely
+
+/**
+ * Extracts only the persistent `document` branch of a tldraw snapshot so camera/session
+ * state never triggers sync pushes, conflicts, or viewport jumping on reload.
+ */
+function extractDocumentSnapshot(
+  raw: Record<string, unknown> | null | undefined
+): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const doc = raw['document'];
+  if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
+    return { document: doc };
+  }
+  if (Object.keys(raw).length === 0) return null;
+  return raw;
+}
+
+function sanitizeFilename(raw: string): string {
+  return (
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'triage-canvas'
+  );
+}
 
 declare module 'tldraw' {
   export interface TLGlobalShapePropsMap {
@@ -413,20 +440,37 @@ export default function CanvasStudio({
   const [sizeExceededMsg, setSizeExceededMsg] = useState<string | null>(null);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [editorReady, setEditorReady] = useState(false);
+  const [mountedEditor, setMountedEditor] = useState<Editor | null>(null);
+  const [draftTitle, setDraftTitle] = useState('');
 
   const editorRef = useRef<Editor | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const titleTimerRef = useRef<number | null>(null);
   const linkBtnRef = useRef<HTMLButtonElement | null>(null);
   const navRef = useRef(onNavigateLinkedEntity);
   navRef.current = onNavigateLinkedEntity;
 
+  // CRITICAL: Shield persistence callbacks in refs so App re-renders never re-trigger
+  // loadSnapshot() or store.listen() cleanup loops while typing/drawing!
+  const onSaveRef = useRef(onSaveCanvasNote);
+  onSaveRef.current = onSaveCanvasNote;
+
+  const hydratedEditorRef = useRef<Editor | null>(null);
+  const isHydratingRef = useRef<boolean>(false);
+  const isDirtyRef = useRef<boolean>(false);
+  const lastPersistedBodyRef = useRef<string>('');
+  const persistChainRef = useRef<Promise<void>>(Promise.resolve());
+
   const activeCanvas =
     canvasNotes.find((n) => n.id === selectedId) ?? canvasNotes[0] ?? null;
 
-  // CRITICAL FIX: Always track the latest activeCanvas in a ref so debounced saves never use a stale version!
   const activeCanvasRef = useRef<Note | null>(activeCanvas);
   activeCanvasRef.current = activeCanvas;
+
+  // Sync local title draft only when switching boards
+  useEffect(() => {
+    setDraftTitle(activeCanvas?.title ?? '');
+  }, [activeCanvas?.id]);
 
   const shapeUtils = useMemo(
     () => [ChartCardShapeUtil, createTriageLinkShapeUtil(navRef)],
@@ -442,75 +486,121 @@ export default function CanvasStudio({
   }, [initialCanvasId, canvasNotes, selectedId]);
 
   useEffect(() => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    editor.user.updateUserPreferences({
+    if (!mountedEditor) return;
+    mountedEditor.user.updateUserPreferences({
       colorScheme: theme === 'obsidian' ? 'dark' : 'light',
     });
-  }, [theme, editorReady]);
+  }, [theme, mountedEditor]);
 
-  const flushPersistNow = useCallback(async () => {
-    const editor = editorRef.current;
-    const current = activeCanvasRef.current;
-    if (!editor || !current) return;
+  // Serialize writes through a promise chain so rapid saves never race on stale note.version
+  const enqueueBodyPersist = useCallback((boardId: string, bodyMd: string, sizeBytes: number) => {
+    persistChainRef.current = persistChainRef.current
+      .then(async () => {
+        const freshNote = (await getNoteById(boardId)) ?? activeCanvasRef.current;
+        if (!freshNote || freshNote.id !== boardId) return;
 
-    // Fetch authoritative latest row from Dexie so version is NEVER stale
-    const freshNote = (await getNoteById(current.id)) ?? current;
-    const rawSnapshot = getSnapshot(editor.store) as unknown as Record<string, unknown>;
-    const { bodyMd, sizeBytes } = serializeCanvasSnapshot(rawSnapshot);
+        if (sizeBytes > CANVAS_SYNC_LIMIT_BYTES) {
+          await saveDraftStrict(`canvas:${freshNote.id}:oversized`, bodyMd);
+          setSizeExceededMsg(
+            `Board is ${Math.round(sizeBytes / 1024)} KB (sync limit 240 KB). Kept locally — export SVG/PNG or remove large embedded images to sync.`
+          );
+          return;
+        }
 
-    if (sizeBytes > CANVAS_SYNC_LIMIT_BYTES) {
-      // Preserve oversized draft locally instead of discarding on switch!
-      await saveDraftStrict(`canvas:${freshNote.id}:oversized`, bodyMd);
-      setSizeExceededMsg(
-        `Board is ${Math.round(sizeBytes / 1024)} KB (sync limit 240 KB). Kept locally — export SVG/PNG or remove large embedded images to sync.`
-      );
-      return;
-    }
+        setSizeExceededMsg(null);
+        await onSaveRef.current(freshNote, { folder: CANVAS_FOLDER, bodyMd });
+      })
+      .catch(() => {
+        // Keep editor calm; sync recovery handles transient errors
+      });
+  }, []);
 
-    setSizeExceededMsg(null);
-    await onSaveCanvasNote(freshNote, { folder: CANVAS_FOLDER, bodyMd });
-  }, [onSaveCanvasNote]);
+  const commitEditorSnapshot = useCallback(
+    (editor: Editor, boardId: string, force = false) => {
+      if (!force && !isDirtyRef.current) return;
+      if (isHydratingRef.current) return;
 
-  const schedulePersist = useCallback(() => {
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      void flushPersistNow();
-    }, 850);
-  }, [flushPersistNow]);
+      const rawSnapshot = getSnapshot(editor.store) as unknown as Record<string, unknown>;
+      const docOnly = extractDocumentSnapshot(rawSnapshot) ?? {};
+      const { bodyMd, sizeBytes } = serializeCanvasSnapshot(docOnly);
 
-  // Load full canvas body from Dexie (or oversized local draft) when switching boards
+      if (!force && bodyMd === lastPersistedBodyRef.current) {
+        isDirtyRef.current = false;
+        return;
+      }
+
+      lastPersistedBodyRef.current = bodyMd;
+      isDirtyRef.current = false;
+      enqueueBodyPersist(boardId, bodyMd, sizeBytes);
+    },
+    [enqueueBodyPersist]
+  );
+
+  // Hydrate EXACTLY ONCE per mounted <Tldraw> editor instance & attach clean document listener.
+  // Never depends on onSaveCanvasNote or activeCanvas object identity!
+  const activeBoardId = activeCanvas?.id ?? null;
   useEffect(() => {
-    const editor = editorRef.current;
-    if (!editor || !activeCanvas) return;
+    const editor = mountedEditor;
+    if (!editor || !activeBoardId) return;
 
     let cancelled = false;
-    void (async () => {
-      const [fullRow, oversizedDraft] = await Promise.all([
-        getNoteById(activeCanvas.id),
-        getDraft(`canvas:${activeCanvas.id}:oversized`),
-      ]);
-      if (cancelled) return;
+    isDirtyRef.current = false;
+    lastPersistedBodyRef.current = '';
 
-      const sourceBody =
-        oversizedDraft &&
-        new Date(oversizedDraft.updatedAt).getTime() > new Date(fullRow?.updatedAt ?? 0).getTime()
-          ? oversizedDraft.content
-          : fullRow?.bodyMd ?? activeCanvas.bodyMd;
-
-      const parsed = parseCanvasSnapshot(sourceBody);
-      if (parsed.ok) {
-        try {
-          loadSnapshot(editor.store, parsed.snapshot as Parameters<typeof loadSnapshot>[1]);
-        } catch {
-          // fresh board
-        }
+    const captureBaseline = () => {
+      try {
+        const raw = getSnapshot(editor.store) as unknown as Record<string, unknown>;
+        const docOnly = extractDocumentSnapshot(raw) ?? {};
+        lastPersistedBodyRef.current = serializeCanvasSnapshot(docOnly).bodyMd;
+      } catch {
+        lastPersistedBodyRef.current = '';
       }
-    })();
+    };
+
+    if (hydratedEditorRef.current !== editor) {
+      hydratedEditorRef.current = editor;
+      void (async () => {
+        const [fullRow, oversizedDraft] = await Promise.all([
+          getNoteById(activeBoardId),
+          getDraft(`canvas:${activeBoardId}:oversized`),
+        ]);
+        if (cancelled || editorRef.current !== editor) return;
+
+        const sourceBody =
+          oversizedDraft &&
+          new Date(oversizedDraft.updatedAt).getTime() > new Date(fullRow?.updatedAt ?? 0).getTime()
+            ? oversizedDraft.content
+            : fullRow?.bodyMd ?? '';
+
+        const parsed = parseCanvasSnapshot(sourceBody);
+        if (parsed.ok) {
+          const docOnly = extractDocumentSnapshot(parsed.snapshot);
+          if (docOnly) {
+            isHydratingRef.current = true;
+            try {
+              loadSnapshot(editor.store, docOnly as Parameters<typeof loadSnapshot>[1]);
+            } catch {
+              // Fresh or incompatible board stays usable instead of crashing
+            } finally {
+              isHydratingRef.current = false;
+            }
+          }
+        }
+        captureBaseline();
+      })();
+    }
 
     const unlisten = editor.store.listen(
       () => {
-        schedulePersist();
+        if (isHydratingRef.current) return;
+        isDirtyRef.current = true;
+        if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = window.setTimeout(() => {
+          saveTimerRef.current = null;
+          if (editorRef.current === editor) {
+            commitEditorSnapshot(editor, activeBoardId);
+          }
+        }, 1200);
       },
       { source: 'user', scope: 'document' }
     );
@@ -518,12 +608,32 @@ export default function CanvasStudio({
     return () => {
       cancelled = true;
       unlisten();
-      if (saveTimerRef.current) {
+      if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
-        void flushPersistNow();
+        saveTimerRef.current = null;
+        // Snapshot synchronously BEFORE tldraw tears down on board switch/unmount
+        if (isDirtyRef.current && !isHydratingRef.current) {
+          try {
+            commitEditorSnapshot(editor, activeBoardId);
+          } catch {
+            // Editor already disposed
+          }
+        }
       }
     };
-  }, [activeCanvas?.id, editorReady, schedulePersist, flushPersistNow]);
+  }, [activeBoardId, mountedEditor, commitEditorSnapshot]);
+
+  const flushTitleSave = useCallback((boardId: string, nextTitle: string) => {
+    if (titleTimerRef.current) {
+      window.clearTimeout(titleTimerRef.current);
+      titleTimerRef.current = null;
+    }
+    const cleaned = nextTitle.trim();
+    if (!cleaned) return;
+    const current = activeCanvasRef.current;
+    if (!current || current.id !== boardId || current.title === cleaned) return;
+    void onSaveRef.current(current, { title: cleaned });
+  }, []);
 
   const handleInsertChart = () => {
     const editor = editorRef.current;
@@ -575,7 +685,7 @@ export default function CanvasStudio({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${(activeCanvas?.title || 'triage-canvas').replace(/\s+/g, '-')}.svg`;
+    a.download = `${sanitizeFilename(activeCanvas?.title || 'triage-canvas')}.svg`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -590,7 +700,7 @@ export default function CanvasStudio({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${(activeCanvas?.title || 'triage-canvas').replace(/\s+/g, '-')}.png`;
+      a.download = `${sanitizeFilename(activeCanvas?.title || 'triage-canvas')}.png`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch {
@@ -651,23 +761,25 @@ export default function CanvasStudio({
             return (
               <div
                 key={c.id}
-                onClick={() => setSelectedId(c.id)}
-                className="group px-2.5 py-2 rounded-[6px] flex items-center justify-between gap-2 row-hover cursor-pointer"
+                className="group px-2.5 py-2 rounded-[6px] flex items-center justify-between gap-2 row-hover"
                 style={{ backgroundColor: active ? 'var(--t-active)' : 'transparent' }}
               >
-                <div className="min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(c.id)}
+                  className="min-w-0 flex-1 text-left cursor-pointer"
+                >
                   <div className="text-[13px] truncate" style={{ color: active ? 'var(--t-ink-1)' : 'var(--t-ink-2)' }}>
                     {c.title}
                   </div>
                   <div className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
                     {formatRelativeTime(c.updatedAt)}
                   </div>
-                </div>
+                </button>
                 {confirming ? (
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
+                    onClick={() => {
                       onDeleteCanvasNote(c);
                       setConfirmDeleteId(null);
                     }}
@@ -679,13 +791,11 @@ export default function CanvasStudio({
                 ) : (
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setConfirmDeleteId(c.id);
-                    }}
-                    className="opacity-0 group-hover:opacity-100 p-1 cursor-pointer"
+                    onClick={() => setConfirmDeleteId(c.id)}
+                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 cursor-pointer"
                     style={{ color: 'var(--t-ink-3)' }}
                     title="Delete board"
+                    aria-label={`Delete ${c.title}`}
                   >
                     <Trash2 size={12} strokeWidth={1.5} />
                   </button>
@@ -707,25 +817,33 @@ export default function CanvasStudio({
               {/* Mobile board picker + rename + new/delete */}
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 {canvasNotes.length > 1 && (
-                  <select
+                  <Select
                     value={activeCanvas.id}
-                    onChange={(e) => setSelectedId(e.target.value)}
-                    className="md:hidden h-7 px-2 rounded-[6px] text-xs max-w-[130px]"
-                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                    aria-label="Select board"
-                  >
-                    {canvasNotes.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.title}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(nextId) => setSelectedId(nextId)}
+                    options={canvasNotes.map((c) => ({ value: c.id, label: c.title }))}
+                    ariaLabel="Select board"
+                    size="sm"
+                    className="md:hidden max-w-[140px]"
+                  />
                 )}
 
                 <input
                   type="text"
-                  value={activeCanvas.title}
-                  onChange={(e) => void onSaveCanvasNote(activeCanvas, { title: e.target.value })}
+                  value={draftTitle}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setDraftTitle(nextVal);
+                    if (titleTimerRef.current) window.clearTimeout(titleTimerRef.current);
+                    titleTimerRef.current = window.setTimeout(() => {
+                      flushTitleSave(activeCanvas.id, nextVal);
+                    }, 700);
+                  }}
+                  onBlur={() => flushTitleSave(activeCanvas.id, draftTitle)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    }
+                  }}
                   className="bg-transparent text-xs font-medium min-w-0 flex-1"
                   style={{ color: 'var(--t-ink-1)' }}
                   aria-label="Board title"
@@ -852,7 +970,7 @@ export default function CanvasStudio({
               )}
 
             {/* tldraw Canvas — Hobby watermark kept completely untouched! */}
-            <div className="flex-1 min-h-0 relative triage-canvas-host">
+            <div className="flex-1 min-h-0 relative overflow-hidden triage-canvas-host">
               <Tldraw
                 key={activeCanvas.id}
                 shapeUtils={shapeUtils}
@@ -862,14 +980,14 @@ export default function CanvasStudio({
                   editor.user.updateUserPreferences({
                     colorScheme: theme === 'obsidian' ? 'dark' : 'light',
                   });
-                  setEditorReady((v) => !v);
+                  setMountedEditor(editor);
                 }}
               />
             </div>
           </>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
-            <div className="text-sm font-medium">Canvas Studio</div>
+            <div className="text-sm font-medium">Canvas</div>
             <p className="text-xs max-w-sm m-0" style={{ color: 'var(--t-ink-3)' }}>
               Sketch architecture diagrams, annotate ideas, build quick charts, and link your tasks
               and projects on an infinite whiteboard.

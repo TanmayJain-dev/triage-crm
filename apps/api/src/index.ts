@@ -25,7 +25,8 @@ const CSP_POLICY = [
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data: https://cdn.tldraw.com",
   "worker-src 'self' blob:",
-  "frame-src 'self' blob:",
+  // Allow HTTPS external iframes strictly for user-initiated sandboxed Project live previews
+  "frame-src 'self' blob: https:",
   "object-src 'none'",
   "base-uri 'self'",
   "frame-ancestors 'none'",

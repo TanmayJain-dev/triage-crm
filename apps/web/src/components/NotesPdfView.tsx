@@ -15,6 +15,7 @@ import { formatRelativeTime, isCanvasNote } from '@triage/shared';
 import type { Note } from '@triage/shared';
 import { clearDraft, getDraft, getNoteById, saveDraftStrict } from '../db/dexie.ts';
 import { fetchDriveFileBlobUrl, hasValidDriveToken } from '../lib/drive.ts';
+import { Select } from './Select.tsx';
 
 interface NotesPdfViewProps {
   notes: Note[];
@@ -357,19 +358,16 @@ export function NotesPdfView({
           <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--t-ink-3)' }}>
             {/* Mobile note switcher */}
             <div className="flex sm:hidden items-center gap-1.5">
-              <select
-                value={selectedNote?.id ?? ''}
-                onChange={(e) => handleSelectNote(e.target.value)}
-                className="h-8 px-2 py-0 leading-none truncate rounded-[6px] text-xs max-w-[168px]"
-                style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
-                aria-label="Select note"
-              >
-                {markdownNotes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.title}
-                  </option>
-                ))}
-              </select>
+              {markdownNotes.length > 0 && (
+                <Select
+                  value={selectedNote?.id ?? ''}
+                  onChange={(nextId) => handleSelectNote(nextId)}
+                  options={markdownNotes.map((n) => ({ value: n.id, label: n.title }))}
+                  ariaLabel="Select note"
+                  size="sm"
+                  className="max-w-[176px]"
+                />
+              )}
               <button
                 type="button"
                 onClick={async () => {
@@ -500,7 +498,7 @@ export function NotesPdfView({
             )}
           </article>
         ) : (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+          <div className="flex-1 min-w-0 flex flex-col items-center justify-center p-6 text-center space-y-3">
             <FileText size={22} strokeWidth={1.5} style={{ color: 'var(--t-ink-3)' }} />
             <div className="text-sm font-medium">No note selected</div>
             <button
@@ -518,7 +516,7 @@ export function NotesPdfView({
       {/* Optional Slide-Over PDF Viewer Pane */}
       {pdfPaneOpen && (
         <aside
-          className="w-full sm:w-[440px] shrink-0 flex flex-col h-full p-4 space-y-3"
+          className="fixed inset-0 z-[1050] sm:static sm:z-auto w-full sm:w-[360px] xl:w-[440px] shrink-0 flex flex-col h-full p-4 space-y-3"
           style={{
             backgroundColor: 'var(--t-sidebar)',
             borderLeft: '1px solid var(--t-line)',

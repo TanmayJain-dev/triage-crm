@@ -9,6 +9,7 @@ import {
   PenTool,
   Plus,
   Search,
+  Settings,
   Terminal,
 } from 'lucide-react';
 import { isCanvasNote } from '@triage/shared';
@@ -28,6 +29,7 @@ interface CommandPaletteProps {
   onOpenCanvas: (id: string) => void;
   onOpenCapture: () => void;
   onOpenAiConsole: (initialText?: string) => void;
+  onOpenSettings: () => void;
 }
 
 interface PaletteRow {
@@ -52,6 +54,7 @@ export function CommandPalette({
   onOpenCanvas,
   onOpenCapture,
   onOpenAiConsole,
+  onOpenSettings,
 }: CommandPaletteProps) {
   const prefersReducedMotion = useReducedMotion();
   const [query, setQuery] = useState('');
@@ -94,8 +97,9 @@ export function CommandPalette({
       { id: 'v-roadmap', group: 'Navigate', label: 'Roadmap', icon: GanttChart, onRun: () => onNavigateView('roadmap') },
       { id: 'v-attention', group: 'Navigate', label: 'Attention', icon: Inbox, onRun: () => onNavigateView('attention') },
       { id: 'v-notes', group: 'Navigate', label: 'Notes', icon: FileText, onRun: () => onNavigateView('notes') },
-      { id: 'v-canvas', group: 'Navigate', label: 'Canvas Studio', icon: PenTool, onRun: () => onNavigateView('canvas') },
+      { id: 'v-canvas', group: 'Navigate', label: 'Canvas', icon: PenTool, onRun: () => onNavigateView('canvas') },
       { id: 'v-projects', group: 'Navigate', label: 'Projects', icon: FolderKanban, onRun: () => onNavigateView('projects') },
+      { id: 'v-settings', group: 'Navigate', label: 'Settings', icon: Settings, onRun: onOpenSettings },
     ];
 
     for (const a of actions) {
@@ -182,6 +186,7 @@ export function CommandPalette({
     onOpenCanvas,
     onOpenCapture,
     onOpenAiConsole,
+    onOpenSettings,
   ]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -248,7 +253,7 @@ export function CommandPalette({
               <span className="keycap">Esc</span>
             </div>
 
-            <div className="max-h-[360px] overflow-y-auto subtle-scroll py-2">
+            <div className="max-h-[360px] overflow-y-auto subtle-scroll py-2 pb-3">
               {rows.length === 0 ? (
                 <div className="px-4 py-8 text-center text-xs" style={{ color: 'var(--t-ink-3)' }}>
                   No matching items or commands.
