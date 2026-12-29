@@ -481,7 +481,9 @@ driveRoutes.get('/files/:id/content', requireAuth, async (c) => {
     const val = res.headers.get(name);
     if (val) headers.set(name, val);
   }
+  headers.set('Content-Disposition', 'inline');
   headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Frame-Options', 'SAMEORIGIN');
   headers.set('Cache-Control', 'private, max-age=300');
 
   return new Response(res.body, { status: res.status, headers });

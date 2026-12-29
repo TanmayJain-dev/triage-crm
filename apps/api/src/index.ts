@@ -26,6 +26,7 @@ const CSP_POLICY = [
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data: https://cdn.tldraw.com",
   "worker-src 'self' blob:",
+  "media-src 'self' blob: https:",
   // Allow HTTPS external iframes strictly for user-initiated sandboxed Project live previews
   "frame-src 'self' blob: https:",
   "object-src 'none'",
@@ -54,10 +55,15 @@ app.use('*', async (c, next) => {
     }
   }
   await next();
-  c.header('Content-Security-Policy', CSP_POLICY);
+  const isDriveStream = /^\/api\/drive\/files\/[^/]+\/content$/.test(c.req.path);
+  const frameAncestorPolicy = isDriveStream
+    ? CSP_POLICY.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+    : CSP_POLICY;
+  c.header('Content-Security-Policy', frameAncestorPolicy);
   c.header('X-Content-Type-Options', 'nosniff');
   c.header('Referrer-Policy', 'no-referrer');
-  c.header('X-Frame-Options', 'DENY');
+  // Allow Triage itself to embed streamed Google Drive PDFs/docs in the same-origin viewer iframe
+  c.header('X-Frame-Options', isDriveStream ? 'SAMEORIGIN' : 'DENY');
 });
 
 /**
