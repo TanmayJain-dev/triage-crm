@@ -1420,7 +1420,7 @@ export function App() {
 
   return (
     <div
-      className="h-screen w-screen overflow-hidden flex flex-col"
+      className="h-screen w-full overflow-hidden flex flex-col"
       style={{ backgroundColor: 'var(--t-bg)', color: 'var(--t-ink-1)' }}
     >
       {/* Unified Responsive Workspace Shell (<768px renders actual selected view + bottom nav!) */}

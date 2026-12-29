@@ -580,6 +580,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
           <button
             type="submit"
             disabled={searching}
+            aria-label="Search files"
             className="h-11 px-4 rounded-[10px] text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
           >
@@ -589,8 +590,8 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
         </form>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-1" style={{ color: 'var(--t-ink-3)' }}>
-          <div className="flex items-center gap-2 font-mono-num">
-            <span>{indexStats ? `${indexStats.totalIndexed} indexed` : 'Search ready'}</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-num">
+            <span className="whitespace-nowrap">{indexStats ? `${indexStats.totalIndexed} indexed` : 'Search ready'}</span>
             {indexStats && !indexStats.geminiConfigured && (
               <span>· Filename search active (smart PDF OCR needs a Gemini API key)</span>
             )}
