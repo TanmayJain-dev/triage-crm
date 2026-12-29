@@ -91,21 +91,6 @@ class TriageDexie extends Dexie {
 
 export const db = new TriageDexie();
 
-function storeNameForEntity(entityType: EntityType): string {
-  switch (entityType) {
-    case 'item':
-      return 'items';
-    case 'project':
-      return 'projects';
-    case 'note':
-      return 'notes';
-    case 'capture':
-      return 'captures';
-    case 'attachment':
-      return 'attachments';
-  }
-}
-
 function tableForEntity(entityType: EntityType): Table<Record<string, unknown>, string> {
   switch (entityType) {
     case 'item':
@@ -276,7 +261,6 @@ export async function mutateLocalEntity(
 ): Promise<OutboxRecord> {
   const nowIso = new Date().toISOString();
   const table = tableForEntity(entityType);
-  const storeName = storeNameForEntity(entityType);
 
   let resultOp!: OutboxRecord;
 
@@ -288,12 +272,17 @@ export async function mutateLocalEntity(
       .toArray();
     const reusable = queuedForEntity.find((q) => q.inFlight === 0);
 
+    // Keep version strictly authoritative (never regress if a newer version exists locally)
+    const existingVersion =
+      existing && typeof existing['version'] === 'number' ? existing['version'] : 0;
+    const effectiveBaseVersion = Math.max(baseVersion, existingVersion);
+
     const nextLocalRecord: Record<string, unknown> =
       action === 'delete'
         ? {
             ...(existing ?? { id: entityId }),
             id: entityId,
-            version: baseVersion,
+            version: effectiveBaseVersion,
             updatedAt: nowIso,
             deletedAt: nowIso,
           }
@@ -301,14 +290,15 @@ export async function mutateLocalEntity(
             ...(existing ?? {}),
             ...patch,
             id: entityId,
-            version: baseVersion === 0 ? 1 : baseVersion,
+            version: effectiveBaseVersion === 0 ? 1 : effectiveBaseVersion,
             updatedAt: nowIso,
             deletedAt: null,
           };
 
     if (reusable) {
-      // Coalesce into existing non-inFlight op (keep earliest baseVersion!)
-      const mergedAction = action === 'delete' ? 'delete' : reusable.action === 'delete' ? 'upsert' : action;
+      // Coalesce into existing non-inFlight op (keep earliest baseVersion for server match!)
+      const mergedAction =
+        action === 'delete' ? 'delete' : reusable.action === 'delete' ? 'upsert' : action;
       const mergedPatch =
         action === 'delete' ? {} : { ...reusable.patch, ...patch };
       resultOp = {
@@ -325,7 +315,7 @@ export async function mutateLocalEntity(
         entityType,
         entityId,
         action,
-        baseVersion,
+        baseVersion: effectiveBaseVersion,
         patch,
         createdAt: nowIso,
         inFlight: 0,
@@ -336,41 +326,33 @@ export async function mutateLocalEntity(
 
     await table.put(nextLocalRecord);
     await db.outbox.put(resultOp);
-
-    // Best-effort strict flush barrier on BOTH stores together for durability against power cuts
-    const rawDb = db.backendDB();
-    if (rawDb && 'durability' in IDBTransaction.prototype) {
-      // Dexie already ensures transactional atomicity; schedule strict sync barrier without breaking tx
-      void storeName;
-    }
   });
 
-  // Explicit strict-durability commit on outbox + entity table when supported
-  const finalLocal = await table.get(entityId);
-  if (finalLocal) {
-    await commitStrictIdb([storeName, 'outbox'], (tx) => {
-      tx.objectStore(storeName).put(finalLocal);
-      tx.objectStore('outbox').put(resultOp);
-    });
-  }
+  // NOTE: Do NOT issue a second post-transaction native IDB put(finalLocal, resultOp)!
+  // That raced with concurrent syncWithServer() calls, rewinding local.version and
+  // resurrecting already-frozen/deleted outbox ops.
 
   return resultOp;
 }
 
 /**
- * Freeze ONLY non-inFlight outbox ops under retry ceiling (prevents concurrent resends & poison-pill starvation).
+ * Freeze ONLY non-inFlight outbox ops under retry ceiling (max 1 op per entity per batch
+ * so a single push request never self-conflicts on duplicate baseVersion).
  */
 export async function freezePendingOutbox(limit = 50): Promise<OutboxRecord[]> {
   return db.transaction('rw', db.outbox, async () => {
     const all = await db.outbox.orderBy('createdAt').toArray();
-    const eligible = all
-      .filter((op) => op.inFlight === 0 && op.attempts < MAX_OUTBOX_ATTEMPTS)
-      .slice(0, limit);
     const batch: OutboxRecord[] = [];
-    for (const op of eligible) {
+    const seenEntities = new Set<string>();
+    for (const op of all) {
+      if (op.inFlight !== 0 || op.attempts >= MAX_OUTBOX_ATTEMPTS) continue;
+      const key = `${op.entityType}:${op.entityId}`;
+      if (seenEntities.has(key)) continue;
+      seenEntities.add(key);
       const frozen: OutboxRecord = { ...op, inFlight: 1, attempts: op.attempts + 1 };
       await db.outbox.put(frozen);
       batch.push(frozen);
+      if (batch.length >= limit) break;
     }
     return batch;
   });
@@ -413,7 +395,8 @@ export async function applyPushResults(
           const table = tableForEntity(op.entityType);
           const local = await table.get(op.entityId);
           if (local) {
-            await table.put({ ...local, version: res.newVersion });
+            const curVer = typeof local['version'] === 'number' ? local['version'] : 0;
+            await table.put({ ...local, version: Math.max(curVer, res.newVersion) });
           }
           await db.outbox.delete(res.opId);
 
@@ -431,7 +414,12 @@ export async function applyPushResults(
               await db.outbox.put({ ...followUp, baseVersion: res.newVersion });
             }
           }
-        } else if (res.status === 'duplicate' || res.status === 'conflict') {
+        } else if (res.status === 'duplicate') {
+          await db.outbox.delete(res.opId);
+        } else if (res.status === 'conflict') {
+          // CRITICAL: Resync authoritative server version after a conflict so subsequent edits
+          // on this entity do not remain stuck on the stale baseVersion forever!
+          needsResync = true;
           await db.outbox.delete(res.opId);
         } else if (res.status === 'rejected') {
           rejectedCount += 1;

@@ -456,6 +456,7 @@ export function NotesPdfView({
                 backgroundColor: pdfPaneOpen ? 'var(--t-active)' : 'var(--t-surface)',
                 color: pdfPaneOpen ? 'var(--t-ink-1)' : 'var(--t-ink-2)',
               }}
+              aria-label="Toggle PDF viewer"
             >
               <PanelRight size={13} strokeWidth={1.5} />
               <span className="hidden sm:inline">PDF viewer</span>
