@@ -14,60 +14,57 @@ const DRIVE_FILE_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
 const GEMINI_MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$/;
 
 let schemaEnsured = false;
-let schemaInFlight: Promise<void> | null = null;
 
 async function ensureAcademicsSchema(client: Client): Promise<void> {
   if (schemaEnsured) return;
-  if (schemaInFlight) {
-    await schemaInFlight;
+  // Fast read-only existence check — never cache Promises/sockets across Workers requests!
+  const check = await client.query<{ di: string | null; ac: string | null }>(
+    `SELECT to_regclass('public.drive_index') AS di, to_regclass('public.academic_cache') AS ac`
+  );
+  if (check.rows[0]?.di && check.rows[0]?.ac) {
+    schemaEnsured = true;
     return;
   }
-  const run = (async () => {
-    // Serialize concurrent cold-boot DDL across Workers isolates so Postgres never hits 23505 on pg_type
-    await client.query(`SELECT pg_advisory_lock(8842101)`);
-    try {
-      await client.query(`
-        CREATE TABLE IF NOT EXISTS drive_index (
-          file_id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          folder_path TEXT NOT NULL DEFAULT '',
-          mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
-          size_bytes BIGINT NOT NULL DEFAULT 0,
-          modified_time TEXT,
-          summary TEXT NOT NULL DEFAULT '',
-          ocr_text TEXT NOT NULL DEFAULT '',
-          topics TEXT[] NOT NULL DEFAULT '{}'::text[],
-          course_code TEXT,
-          doc_type TEXT NOT NULL DEFAULT 'file',
-          search_tsv TSVECTOR GENERATED ALWAYS AS (
-            setweight(to_tsvector('english', coalesce(name, '')), 'A') ||
-            setweight(to_tsvector('english', coalesce(course_code, '') || ' ' || coalesce(folder_path, '')), 'B') ||
-            setweight(to_tsvector('english', coalesce(summary, '')), 'B') ||
-            setweight(to_tsvector('english', coalesce(ocr_text, '')), 'C')
-          ) STORED,
-          indexed_at TIMESTAMPTZ NOT NULL DEFAULT now()
-        )
-      `);
-      await client.query(`CREATE INDEX IF NOT EXISTS idx_drive_index_tsv ON drive_index USING GIN (search_tsv)`);
-      await client.query(`CREATE INDEX IF NOT EXISTS idx_drive_index_folder ON drive_index (folder_path)`);
-      await client.query(`
-        CREATE TABLE IF NOT EXISTS academic_cache (
-          key TEXT PRIMARY KEY,
-          payload JSONB NOT NULL,
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-        )
-      `);
-      schemaEnsured = true;
-    } finally {
-      await client.query(`SELECT pg_advisory_unlock(8842101)`).catch(() => {});
-    }
-  })();
 
-  schemaInFlight = run;
+  await client.query('BEGIN');
   try {
-    await run;
-  } finally {
-    schemaInFlight = null;
+    await client.query('SELECT pg_advisory_xact_lock(8842101)');
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS drive_index (
+        file_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        folder_path TEXT NOT NULL DEFAULT '',
+        mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+        size_bytes BIGINT NOT NULL DEFAULT 0,
+        modified_time TEXT,
+        summary TEXT NOT NULL DEFAULT '',
+        ocr_text TEXT NOT NULL DEFAULT '',
+        topics TEXT[] NOT NULL DEFAULT '{}'::text[],
+        course_code TEXT,
+        doc_type TEXT NOT NULL DEFAULT 'file',
+        search_tsv TSVECTOR GENERATED ALWAYS AS (
+          setweight(to_tsvector('english', coalesce(name, '')), 'A') ||
+          setweight(to_tsvector('english', coalesce(course_code, '') || ' ' || coalesce(folder_path, '')), 'B') ||
+          setweight(to_tsvector('english', coalesce(summary, '')), 'B') ||
+          setweight(to_tsvector('english', coalesce(ocr_text, '')), 'C')
+        ) STORED,
+        indexed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )
+    `);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_drive_index_tsv ON drive_index USING GIN (search_tsv)`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_drive_index_folder ON drive_index (folder_path)`);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS academic_cache (
+        key TEXT PRIMARY KEY,
+        payload JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )
+    `);
+    await client.query('COMMIT');
+    schemaEnsured = true;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
   }
 }
 

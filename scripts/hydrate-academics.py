@@ -105,12 +105,16 @@ def collect_manifest() -> tuple[list[tuple[Path, str]], list[tuple[Path, float]]
 
 def build_opener():
     jar = CookieJar()
-    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    op.addheaders = [
+        ("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"),
+    ]
+    return op
 
 
 def login(opener, password: str) -> None:
     req = urllib.request.Request(
-        f"{BASE_URL}/api/auth/password/login",
+        f"{BASE_URL}/api/auth/login/password",
         data=json.dumps({"password": password}).encode(),
         headers={"Content-Type": "application/json", "Origin": BASE_URL},
         method="POST",
