@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   FileText,
   GitCompare,
   ListPlus,
+  Loader2,
   Terminal,
   Trash2,
   X,
@@ -17,7 +19,9 @@ import {
 import { formatRelativeTime, safeExternalUrl } from '@triage/shared';
 import type { Bucket, Capture, Item } from '@triage/shared';
 import type { OutboxRecord, PendingBlobRecord, RejectedOpRecord } from '../db/dexie.ts';
+import { LIST_EXIT, SNAP_SPRING } from '../lib/motion.ts';
 import { ConflictCard } from './ConflictCard.tsx';
+import type { ConflictCardState, ConflictResolution } from './ConflictCard.tsx';
 
 interface AttentionViewProps {
   items: Item[];
@@ -27,12 +31,12 @@ interface AttentionViewProps {
   stalledOps: OutboxRecord[];
   selectedId: string | null;
   debugMode: boolean;
+  resolvingConflicts: Record<string, ConflictCardState>;
+  bulkProgress: { done: number; total: number } | null;
   onSelect: (id: string) => void;
   onToggleDone: (item: Item) => void;
-  onResolveConflict: (
-    conflictItem: Item,
-    resolution: 'keep_server' | 'apply_mine' | 'keep_both'
-  ) => void;
+  onResolveConflict: (conflictItem: Item, resolution: ConflictResolution) => void;
+  onBulkResolveConflicts: (conflictItems: Item[], resolution: ConflictResolution) => void;
   onQuickPasteCapture: (rawText: string) => void;
   onConvertCaptureToItem: (capture: Capture) => void;
   onConvertCaptureToNote: (capture: Capture) => void;
@@ -74,9 +78,12 @@ export function AttentionView({
   stalledOps,
   selectedId,
   debugMode,
+  resolvingConflicts,
+  bulkProgress,
   onSelect,
   onToggleDone,
   onResolveConflict,
+  onBulkResolveConflicts,
   onQuickPasteCapture,
   onConvertCaptureToItem,
   onConvertCaptureToNote,
@@ -87,6 +94,7 @@ export function AttentionView({
   onSimulateConflict,
 }: AttentionViewProps) {
   const [pasteText, setPasteText] = useState('');
+  const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
 
   const activeItems = items.filter((i) => !i.deletedAt && i.status !== 'archived');
   const conflicts = activeItems.filter((i) => i.kind === 'conflict_review' && i.status !== 'done');
@@ -217,22 +225,87 @@ export function AttentionView({
       </form>
 
       {/* Sync Conflicts First */}
-      {conflicts.length > 0 && (
-        <section className="space-y-3">
-          <div className="text-xs font-medium" style={{ color: 'var(--t-accent)' }}>
-            Sync conflicts ({conflicts.length})
-          </div>
-          <div className="space-y-3">
-            {conflicts.map((conflict) => (
-              <ConflictCard
-                key={conflict.id}
-                item={conflict}
-                onResolve={(res) => onResolveConflict(conflict, res)}
-              />
-            ))}
-          </div>
-        </section>
-      )}
+      <AnimatePresence initial={false}>
+        {conflicts.length > 0 && (
+          <motion.section
+            key="conflicts-section"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={SNAP_SPRING}
+            className="space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-medium" style={{ color: 'var(--t-accent)' }}>
+                Sync conflicts ({conflicts.length})
+              </div>
+
+              {bulkProgress ? (
+                <span
+                  className="inline-flex items-center gap-1.5 text-xs font-mono-num"
+                  style={{ color: 'var(--t-ink-2)' }}
+                >
+                  <Loader2 size={12} strokeWidth={1.75} className="animate-spin" style={{ color: 'var(--t-accent)' }} />
+                  <span>
+                    Resolving {bulkProgress.done} of {bulkProgress.total}…
+                  </span>
+                </span>
+              ) : conflicts.length >= 2 ? (
+                confirmBulkOpen ? (
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span style={{ color: 'var(--t-ink-2)' }}>Keep latest on all {conflicts.length}?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmBulkOpen(false);
+                        onBulkResolveConflicts(conflicts, 'keep_server');
+                      }}
+                      className="h-7 px-2.5 rounded-[6px] font-medium cursor-pointer"
+                      style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
+                    >
+                      Keep all latest
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmBulkOpen(false)}
+                      className="h-7 px-2 rounded-[6px] row-hover cursor-pointer"
+                      style={{ color: 'var(--t-ink-3)' }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkOpen(true)}
+                    className="h-7 px-2.5 rounded-[6px] text-xs row-hover cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--t-surface)',
+                      color: 'var(--t-ink-1)',
+                      border: '1px solid var(--t-line)',
+                    }}
+                  >
+                    Resolve all ({conflicts.length})
+                  </button>
+                )
+              ) : null}
+            </div>
+
+            <div className="space-y-3">
+              <AnimatePresence mode="popLayout" initial={false}>
+                {conflicts.map((conflict) => (
+                  <ConflictCard
+                    key={conflict.id}
+                    item={conflict}
+                    state={resolvingConflicts[conflict.id]}
+                    onResolve={(res) => onResolveConflict(conflict, res)}
+                  />
+                ))}
+              </AnimatePresence>
+            </div>
+          </motion.section>
+        )}
+      </AnimatePresence>
 
       {/* Pending Shared Files (pendingBlobs) */}
       {pendingBlobs.length > 0 && (
@@ -241,12 +314,18 @@ export function AttentionView({
             Shared files ({pendingBlobs.length})
           </div>
           <div style={{ borderTop: '1px solid var(--t-line)' }}>
-            {pendingBlobs.map((blob) => (
-              <div
-                key={blob.id}
-                className="px-2 py-2.5 flex items-center justify-between gap-3 text-xs"
-                style={{ borderBottom: '1px solid var(--t-line)' }}
-              >
+            <AnimatePresence mode="popLayout" initial={false}>
+              {pendingBlobs.map((blob) => (
+                <motion.div
+                  key={blob.id}
+                  layout
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={LIST_EXIT}
+                  transition={SNAP_SPRING}
+                  className="px-2 py-2.5 flex items-center justify-between gap-3 text-xs"
+                  style={{ borderBottom: '1px solid var(--t-line)' }}
+                >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <FileText size={14} strokeWidth={1.5} style={{ color: 'var(--t-ink-3)' }} className="shrink-0" />
                   <div className="min-w-0">
@@ -286,8 +365,9 @@ export function AttentionView({
                     <Trash2 size={13} strokeWidth={1.5} />
                   </button>
                 </div>
-              </div>
-            ))}
+                </motion.div>
+              ))}
+            </AnimatePresence>
           </div>
         </section>
       )}
@@ -299,14 +379,20 @@ export function AttentionView({
             Incoming captures ({inboxCaptures.length})
           </div>
           <div style={{ borderTop: '1px solid var(--t-line)' }}>
-            {inboxCaptures.map((cap) => {
-              const safeLink = safeExternalUrl(cap.sourceUrl);
-              return (
-                <div
-                  key={cap.id}
-                  className="px-2 py-3 space-y-2.5"
-                  style={{ borderBottom: '1px solid var(--t-line)' }}
-                >
+            <AnimatePresence mode="popLayout" initial={false}>
+              {inboxCaptures.map((cap) => {
+                const safeLink = safeExternalUrl(cap.sourceUrl);
+                return (
+                  <motion.div
+                    key={cap.id}
+                    layout
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={LIST_EXIT}
+                    transition={SNAP_SPRING}
+                    className="px-2 py-3 space-y-2.5"
+                    style={{ borderBottom: '1px solid var(--t-line)' }}
+                  >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 space-y-1">
                       <div className="flex items-center gap-2 text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
@@ -375,9 +461,10 @@ export function AttentionView({
                       <span>Dismiss</span>
                     </button>
                   </div>
-                </div>
-              );
-            })}
+                  </motion.div>
+                );
+              })}
+            </AnimatePresence>
           </div>
         </section>
       )}
@@ -394,37 +481,44 @@ export function AttentionView({
           </div>
         ) : (
           <div style={{ borderTop: '1px solid var(--t-line)' }}>
-            {inboxItems.map((item) => {
-              const selected = item.id === selectedId;
-              const isDone = item.status === 'done';
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => onSelect(item.id)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onSelect(item.id);
-                    }
-                  }}
-                  className="w-full px-2 py-2.5 flex items-center justify-between gap-4 text-left row-hover cursor-pointer"
-                  style={{
-                    borderBottom: '1px solid var(--t-line)',
-                    backgroundColor: selected ? 'var(--t-active)' : 'transparent',
-                  }}
-                >
-                  <div className="flex items-start gap-3 min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleDone(item);
-                      }}
-                      className="mt-0.5 shrink-0 cursor-pointer"
-                      style={{ color: isDone ? 'var(--t-ok)' : 'var(--t-ink-3)' }}
-                    >
+            <AnimatePresence mode="popLayout" initial={false}>
+              {inboxItems.map((item) => {
+                const selected = item.id === selectedId;
+                const isDone = item.status === 'done';
+                return (
+                  <motion.div
+                    key={item.id}
+                    layout
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={LIST_EXIT}
+                    transition={SNAP_SPRING}
+                    onClick={() => onSelect(item.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelect(item.id);
+                      }
+                    }}
+                    className="w-full px-2 py-2.5 flex items-center justify-between gap-4 text-left row-hover cursor-pointer"
+                    style={{
+                      borderBottom: '1px solid var(--t-line)',
+                      backgroundColor: selected ? 'var(--t-active)' : 'transparent',
+                    }}
+                  >
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleDone(item);
+                        }}
+                        className="mt-0.5 shrink-0 cursor-pointer"
+                        style={{ color: isDone ? 'var(--t-ok)' : 'var(--t-ink-3)' }}
+                        aria-label={isDone ? 'Mark as incomplete' : 'Mark as complete'}
+                      >
                       {isDone ? (
                         <CheckCircle2 size={16} strokeWidth={1.5} />
                       ) : (
@@ -450,9 +544,10 @@ export function AttentionView({
                       {formatDue(item.dueAt)}
                     </span>
                   </div>
-                </div>
-              );
-            })}
+                  </motion.div>
+                );
+              })}
+            </AnimatePresence>
           </div>
         )}
       </section>

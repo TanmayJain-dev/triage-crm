@@ -1,6 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import { Check, ChevronDown } from 'lucide-react';
+import { POPOVER_TRANSITION } from '../lib/motion.ts';
 
 export interface SelectOption<T extends string | number = string> {
   value: T;
@@ -161,83 +163,95 @@ export function Select<T extends string | number = string>({
         />
       </button>
 
-      {open &&
-        typeof document !== 'undefined' &&
+      {typeof document !== 'undefined' &&
         createPortal(
-          <div
-            className="fixed inset-0 z-[1700]"
-            onMouseDown={(e) => {
-              e.stopPropagation();
-              setOpen(false);
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div
-              ref={menuRef}
-              id={listboxId}
-              role="listbox"
-              tabIndex={-1}
-              aria-label={ariaLabel}
-              onMouseDown={(e) => e.stopPropagation()}
-              onKeyDown={handleKeyDown}
-              className={`fixed rounded-[8px] p-1 overflow-y-auto subtle-scroll focus:outline-none ${menuClassName}`}
-              style={{
-                top: coords.openUp ? undefined : coords.top,
-                bottom: coords.openUp ? window.innerHeight - coords.top : undefined,
-                left: coords.left,
-                minWidth: coords.width,
-                maxWidth: Math.min(280, window.innerWidth - 16),
-                maxHeight: coords.maxHeight,
-                backgroundColor: 'var(--t-elevated)',
-                border: '1px solid var(--t-line-strong)',
-                boxShadow: 'var(--t-shadow-modal)',
-                color: 'var(--t-ink-1)',
-              }}
-            >
-              {options.length === 0 ? (
-                <div className="px-2.5 py-2 text-xs" style={{ color: 'var(--t-ink-3)' }}>
-                  No options
-                </div>
-              ) : (
-                options.map((opt, idx) => {
-                  const isSelected = opt.value === value;
-                  const isHighlighted = idx === highlighted;
-                  return (
-                    <button
-                      key={String(opt.value)}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      onMouseEnter={() => setHighlighted(idx)}
-                      onClick={() => commit(opt)}
-                      className="w-full px-2.5 py-1.5 rounded-[5px] flex items-center justify-between gap-2 text-left text-xs cursor-pointer"
-                      style={{
-                        backgroundColor: isHighlighted
-                          ? 'var(--t-active)'
-                          : isSelected
-                            ? 'var(--t-hover)'
-                            : 'transparent',
-                        color: isSelected ? 'var(--t-ink-1)' : 'var(--t-ink-2)',
-                        fontWeight: isSelected ? 500 : 400,
-                      }}
-                    >
-                      <span className="truncate">{opt.label}</span>
-                      <span className="flex items-center gap-1.5 shrink-0">
-                        {opt.hint && (
-                          <span className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                            {opt.hint}
+          <AnimatePresence>
+            {open && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.1 }}
+                className="fixed inset-0 z-[1700]"
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  setOpen(false);
+                }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <motion.div
+                  ref={menuRef}
+                  id={listboxId}
+                  role="listbox"
+                  tabIndex={-1}
+                  aria-label={ariaLabel}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onKeyDown={handleKeyDown}
+                  initial={{ opacity: 0, scale: 0.96, y: coords.openUp ? 4 : -4 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.97, y: coords.openUp ? 3 : -3 }}
+                  transition={POPOVER_TRANSITION}
+                  className={`fixed rounded-[8px] p-1 overflow-y-auto subtle-scroll focus:outline-none ${menuClassName}`}
+                  style={{
+                    top: coords.openUp ? undefined : coords.top,
+                    bottom: coords.openUp ? window.innerHeight - coords.top : undefined,
+                    left: coords.left,
+                    minWidth: coords.width,
+                    maxWidth: Math.min(280, window.innerWidth - 16),
+                    maxHeight: coords.maxHeight,
+                    transformOrigin: `${coords.openUp ? 'bottom' : 'top'} ${align}`,
+                    backgroundColor: 'var(--t-elevated)',
+                    border: '1px solid var(--t-line-strong)',
+                    boxShadow: 'var(--t-shadow-modal)',
+                    color: 'var(--t-ink-1)',
+                  }}
+                >
+                  {options.length === 0 ? (
+                    <div className="px-2.5 py-2 text-xs" style={{ color: 'var(--t-ink-3)' }}>
+                      No options
+                    </div>
+                  ) : (
+                    options.map((opt, idx) => {
+                      const isSelected = opt.value === value;
+                      const isHighlighted = idx === highlighted;
+                      return (
+                        <button
+                          key={String(opt.value)}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onMouseEnter={() => setHighlighted(idx)}
+                          onClick={() => commit(opt)}
+                          className="w-full px-2.5 py-1.5 rounded-[5px] flex items-center justify-between gap-2 text-left text-xs cursor-pointer"
+                          style={{
+                            backgroundColor: isHighlighted
+                              ? 'var(--t-active)'
+                              : isSelected
+                                ? 'var(--t-hover)'
+                                : 'transparent',
+                            color: isSelected ? 'var(--t-ink-1)' : 'var(--t-ink-2)',
+                            fontWeight: isSelected ? 500 : 400,
+                          }}
+                        >
+                          <span className="truncate">{opt.label}</span>
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            {opt.hint && (
+                              <span className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                                {opt.hint}
+                              </span>
+                            )}
+                            {isSelected && (
+                              <Check size={12} strokeWidth={2} style={{ color: 'var(--t-accent)' }} />
+                            )}
                           </span>
-                        )}
-                        {isSelected && (
-                          <Check size={12} strokeWidth={2} style={{ color: 'var(--t-accent)' }} />
-                        )}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>,
+                        </button>
+                      );
+                    })
+                  )}
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
           document.body
         )}
     </>

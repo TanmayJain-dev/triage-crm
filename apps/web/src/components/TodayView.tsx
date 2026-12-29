@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronRight, Circle, Plus } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { CheckCircle2, ChevronRight, Circle, Plus } from 'lucide-react';
 import type { Bucket, Item } from '@triage/shared';
+import { LIST_EXIT, SNAP_SPRING, TRIAGE_EASE } from '../lib/motion.ts';
 
 interface TodayViewProps {
   items: Item[];
@@ -216,29 +218,35 @@ export function TodayView({
                 </div>
 
                 <div style={{ borderTop: '1px solid var(--t-line)' }}>
-                  {sec.rows.map((item) => {
-                    const selected = item.id === selectedId;
-                    return (
-                      <div
-                        key={item.id}
-                        onClick={() => onSelect(item.id)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            onSelect(item.id);
-                          }
-                        }}
-                        className="w-full px-2.5 py-3 flex items-center justify-between gap-4 text-left row-hover cursor-pointer"
-                        style={{
-                          borderBottom: '1px solid var(--t-line)',
-                          backgroundColor: selected ? 'var(--t-active)' : 'transparent',
-                          borderLeft: selected
-                            ? `2px solid ${dotColor(item.bucket)}`
-                            : '2px solid transparent',
-                        }}
-                      >
+                  <AnimatePresence mode="popLayout" initial={false}>
+                    {sec.rows.map((item) => {
+                      const selected = item.id === selectedId;
+                      return (
+                        <motion.div
+                          key={item.id}
+                          layout
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={LIST_EXIT}
+                          transition={SNAP_SPRING}
+                          onClick={() => onSelect(item.id)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onSelect(item.id);
+                            }
+                          }}
+                          className="w-full px-2.5 py-3 flex items-center justify-between gap-4 text-left row-hover cursor-pointer"
+                          style={{
+                            borderBottom: '1px solid var(--t-line)',
+                            backgroundColor: selected ? 'var(--t-active)' : 'transparent',
+                            borderLeft: selected
+                              ? `2px solid ${dotColor(item.bucket)}`
+                              : '2px solid transparent',
+                          }}
+                        >
                         <div className="flex items-center gap-3 min-w-0 flex-1">
                           <button
                             type="button"
@@ -287,9 +295,10 @@ export function TodayView({
                             </span>
                           )}
                         </div>
-                      </div>
-                    );
-                  })}
+                        </motion.div>
+                      );
+                    })}
+                  </AnimatePresence>
                 </div>
               </section>
             );
@@ -303,43 +312,64 @@ export function TodayView({
                 className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium cursor-pointer"
                 style={{ color: 'var(--t-ink-3)' }}
               >
-                {showDone ? <ChevronDown size={13} strokeWidth={1.5} /> : <ChevronRight size={13} strokeWidth={1.5} />}
+                <motion.span
+                  animate={{ rotate: showDone ? 90 : 0 }}
+                  transition={{ duration: 0.14, ease: TRIAGE_EASE }}
+                  className="inline-flex"
+                >
+                  <ChevronRight size={13} strokeWidth={1.5} />
+                </motion.span>
                 <span>Done ({groups.done.length})</span>
               </button>
 
-              {showDone && (
-                <div style={{ borderTop: '1px solid var(--t-line)' }}>
-                  {groups.done.map((item) => (
-                    <div
-                      key={item.id}
-                      onClick={() => onSelect(item.id)}
-                      className="w-full px-2.5 py-2.5 flex items-center justify-between gap-4 row-hover cursor-pointer"
-                      style={{ borderBottom: '1px solid var(--t-line)' }}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onToggleDone(item);
-                          }}
-                          className="shrink-0 cursor-pointer"
-                          style={{ color: 'var(--t-ok)' }}
-                          aria-label="Reopen item"
+              <AnimatePresence initial={false}>
+                {showDone && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.15, ease: TRIAGE_EASE }}
+                    style={{ borderTop: '1px solid var(--t-line)' }}
+                  >
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      {groups.done.map((item) => (
+                        <motion.div
+                          key={item.id}
+                          layout
+                          initial={{ opacity: 0, y: -4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={LIST_EXIT}
+                          transition={SNAP_SPRING}
+                          onClick={() => onSelect(item.id)}
+                          className="w-full px-2.5 py-2.5 flex items-center justify-between gap-4 row-hover cursor-pointer"
+                          style={{ borderBottom: '1px solid var(--t-line)' }}
                         >
-                          <CheckCircle2 size={16} strokeWidth={1.5} />
-                        </button>
-                        <span className="text-[14px] line-through" style={{ color: 'var(--t-ink-3)' }}>
-                          {item.title}
-                        </span>
-                      </div>
-                      <span className="text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                        {formatDueLabel(item.dueAt)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+                          <div className="flex items-center gap-3 min-w-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleDone(item);
+                              }}
+                              className="shrink-0 cursor-pointer"
+                              style={{ color: 'var(--t-ok)' }}
+                              aria-label="Reopen item"
+                            >
+                              <CheckCircle2 size={16} strokeWidth={1.5} />
+                            </button>
+                            <span className="text-[14px] line-through" style={{ color: 'var(--t-ink-3)' }}>
+                              {item.title}
+                            </span>
+                          </div>
+                          <span className="text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                            {formatDueLabel(item.dueAt)}
+                          </span>
+                        </motion.div>
+                      ))}
+                    </AnimatePresence>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </section>
           )}
         </div>

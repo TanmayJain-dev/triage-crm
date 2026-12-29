@@ -1,3 +1,4 @@
+import { AnimatePresence, motion } from 'motion/react';
 import {
   CalendarCheck,
   FileText,
@@ -12,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Bucket } from '@triage/shared';
+import { SNAP_SPRING, TRIAGE_EASE } from '../lib/motion.ts';
 
 export type NavView = 'today' | 'roadmap' | 'attention' | 'notes' | 'canvas' | 'projects';
 
@@ -173,20 +175,27 @@ export function Sidebar({
                   onChangeView(item.id);
                   onCloseMobileDrawer();
                 }}
-                className="w-full h-8 px-2.5 rounded-[7px] flex items-center justify-between text-[13px] row-hover ease-triage transition-colors cursor-pointer"
+                className="relative w-full h-8 px-2.5 rounded-[7px] flex items-center justify-between text-[13px] row-hover ease-triage transition-colors cursor-pointer"
                 style={{
-                  background: active ? 'var(--t-active)' : 'transparent',
                   color: active ? 'var(--t-ink-1)' : 'var(--t-ink-2)',
                   fontWeight: active ? 500 : 400,
                 }}
               >
-                <span className="flex items-center gap-2.5">
+                {active && (
+                  <motion.span
+                    layoutId="sidebar-active-pill"
+                    transition={SNAP_SPRING}
+                    className="absolute inset-0 rounded-[7px]"
+                    style={{ backgroundColor: 'var(--t-active)' }}
+                  />
+                )}
+                <span className="relative z-10 flex items-center gap-2.5">
                   <Icon size={15} strokeWidth={1.5} />
                   <span>{item.label}</span>
                 </span>
                 {item.badge !== undefined && (
                   <span
-                    className="text-xs font-mono-num flex items-center gap-1"
+                    className="relative z-10 text-xs font-mono-num flex items-center gap-1"
                     style={{ color: item.accentBadge ? 'var(--t-accent)' : 'var(--t-ink-3)' }}
                   >
                     {item.accentBadge && (
@@ -284,24 +293,34 @@ export function Sidebar({
         </aside>
       )}
 
-      {mobileDrawerOpen && (
-        <div
-          className="fixed inset-0 z-40 lg:hidden flex"
-          style={{ backgroundColor: 'var(--t-overlay)' }}
-          onClick={onCloseMobileDrawer}
-        >
-          <aside
-            className="w-[240px] h-full"
-            style={{
-              backgroundColor: 'var(--t-sidebar)',
-              borderRight: '1px solid var(--t-line)',
-            }}
-            onClick={(e) => e.stopPropagation()}
+      <AnimatePresence>
+        {mobileDrawerOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
+            className="fixed inset-0 z-40 lg:hidden flex"
+            style={{ backgroundColor: 'var(--t-overlay)' }}
+            onClick={onCloseMobileDrawer}
           >
-            {content}
-          </aside>
-        </div>
-      )}
+            <motion.aside
+              initial={{ x: -240 }}
+              animate={{ x: 0 }}
+              exit={{ x: -240 }}
+              transition={{ duration: 0.2, ease: TRIAGE_EASE }}
+              className="w-[240px] h-full"
+              style={{
+                backgroundColor: 'var(--t-sidebar)',
+                borderRight: '1px solid var(--t-line)',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {content}
+            </motion.aside>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </>
   );
 }

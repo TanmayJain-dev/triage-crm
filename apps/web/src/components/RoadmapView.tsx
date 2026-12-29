@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
   ArrowUpDown,
@@ -10,6 +10,7 @@ import {
   Search,
 } from 'lucide-react';
 import type { Bucket, Item, ItemStatus } from '@triage/shared';
+import { SNAP_SPRING, VIEW_TRANSITION } from '../lib/motion.ts';
 
 type RoadmapTab = 'timeline' | 'kanban' | 'table';
 type ZoomMode = '2w' | '1m';
@@ -230,9 +231,17 @@ export function RoadmapView({
         )}
       </div>
 
+      <AnimatePresence mode="wait" initial={false}>
       {/* TIMELINE */}
       {tab === 'timeline' && (
-        <div className="space-y-3 overflow-x-auto subtle-scroll">
+        <motion.div
+          key="roadmap-timeline"
+          initial={{ opacity: 0, y: 5 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={VIEW_TRANSITION}
+          className="space-y-3 overflow-x-auto subtle-scroll"
+        >
           <div className="min-w-[680px]">
             <div
               className="flex items-center text-xs font-mono-num pb-2.5"
@@ -412,12 +421,19 @@ export function RoadmapView({
               </div>
             )}
           </div>
-        </div>
+        </motion.div>
       )}
 
       {/* KANBAN */}
       {tab === 'kanban' && (
-        <div className="overflow-x-auto subtle-scroll pb-1">
+        <motion.div
+          key="roadmap-kanban"
+          initial={{ opacity: 0, y: 5 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={VIEW_TRANSITION}
+          className="overflow-x-auto subtle-scroll pb-1"
+        >
           <div className="grid grid-cols-1 md:grid-cols-5 gap-3 min-w-0 md:min-w-[920px]">
             {KANBAN_COLUMNS.map((col) => {
               const colItems = activeItems.filter((i) =>
@@ -464,8 +480,10 @@ export function RoadmapView({
                 ) : (
                   <div className="space-y-1.5">
                     {colItems.map((item) => (
-                      <div
+                      <motion.div
                         key={item.id}
+                        layout
+                        transition={SNAP_SPRING}
                         draggable
                         onDragStart={() => setDraggedId(item.id)}
                         onDragEnd={() => {
@@ -514,7 +532,7 @@ export function RoadmapView({
                             </button>
                           )}
                         </div>
-                      </div>
+                      </motion.div>
                     ))}
                   </div>
                 )}
@@ -522,12 +540,19 @@ export function RoadmapView({
             );
           })}
           </div>
-        </div>
+        </motion.div>
       )}
 
       {/* TABLE */}
       {tab === 'table' && (
-        <div className="overflow-x-auto subtle-scroll">
+        <motion.div
+          key="roadmap-table"
+          initial={{ opacity: 0, y: 5 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={VIEW_TRANSITION}
+          className="overflow-x-auto subtle-scroll"
+        >
           <div className="min-w-[640px]" style={{ borderTop: '1px solid var(--t-line)' }}>
             <div
               className="grid grid-cols-12 py-2 px-2 text-xs font-medium"
@@ -607,8 +632,9 @@ export function RoadmapView({
               );
             })}
           </div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 }

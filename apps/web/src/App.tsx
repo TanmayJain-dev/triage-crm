@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   CalendarCheck,
   FileText,
@@ -66,6 +67,10 @@ import { CaptureSheet } from './components/CaptureSheet.tsx';
 import { MobileAgenda } from './components/MobileAgenda.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
 import { SettingsDrawer } from './components/SettingsDrawer.tsx';
+import { ToastStack } from './components/ToastStack.tsx';
+import type { ToastItem, ToastTone } from './components/ToastStack.tsx';
+import type { ConflictCardState, ConflictResolution } from './components/ConflictCard.tsx';
+import { TRIAGE_EASE, VIEW_TRANSITION } from './lib/motion.ts';
 
 // Code-split heavy tabs & modals so initial bundle stays lean on i3-3217U
 const CanvasStudio = lazy(() => import('./components/CanvasStudio.tsx'));
@@ -119,24 +124,78 @@ export function App() {
   const [captureOpen, setCaptureOpen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [swUpdateReg, setSwUpdateReg] = useState<ServiceWorkerRegistration | null>(null);
-  const [noticeToast, setNoticeToast] = useState<string | null>(null);
-  const [undoToast, setUndoToast] = useState<{
-    message: string;
-    proposalId: string | null;
-    createdItemIds: string[];
-    createdNoteIds: string[];
-  } | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+  const [resolvingConflicts, setResolvingConflicts] = useState<Record<string, ConflictCardState>>({});
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  const conflictQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const conflictQueuedIdsRef = useRef<Set<string>>(new Set());
 
   const debugMode = useMemo(() => {
     if (typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).get('debug') === '1';
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setNoticeToast(msg);
-    window.setTimeout(() => {
-      setNoticeToast((cur) => (cur === msg ? null : cur));
-    }, 4500);
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (input: Omit<ToastItem, 'id'> & { id?: string }) => {
+      const id = input.id ?? newId();
+      const tone: ToastTone = input.tone;
+      const defaultDuration = tone === 'error' || tone === 'progress' ? 0 : 4500;
+      const durationMs = input.durationMs !== undefined ? input.durationMs : defaultDuration;
+
+      const prevTimer = toastTimersRef.current.get(id);
+      if (prevTimer) {
+        window.clearTimeout(prevTimer);
+        toastTimersRef.current.delete(id);
+      }
+
+      setToasts((prev) => {
+        const next: ToastItem = { ...input, id, durationMs };
+        const idx = prev.findIndex((t) => t.id === id);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = next;
+          return copy;
+        }
+        return [...prev, next];
+      });
+
+      if (durationMs > 0) {
+        const timer = window.setTimeout(() => {
+          toastTimersRef.current.delete(id);
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        }, durationMs);
+        toastTimersRef.current.set(id, timer);
+      }
+      return id;
+    },
+    []
+  );
+
+  // Clean helper preserving simple call sites while surfacing accessible bottom-right toasts
+  const showToast = useCallback(
+    (msg: string, tone: ToastTone = 'info', extra?: Partial<Omit<ToastItem, 'id' | 'title' | 'tone'>>) => {
+      return pushToast({ tone, title: msg, ...extra });
+    },
+    [pushToast]
+  );
+
+  useEffect(() => {
+    return () => {
+      for (const timer of toastTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      toastTimersRef.current.clear();
+    };
   }, []);
 
   // Sync theme attribute AND dynamic <meta name="theme-color">
@@ -580,50 +639,253 @@ export function App() {
     void syncWithServer();
   };
 
-  // ---------- Conflict Resolution (fail-safe in live mode!) ----------
-  const handleResolveConflict = async (
-    conflictItem: Item,
-    resolution: 'keep_server' | 'apply_mine' | 'keep_both'
-  ) => {
-    if (authStatus.mode === 'live' && authStatus.authenticated) {
-      const res = await apiResolveConflict(conflictItem.id, resolution);
-      if (!res.ok) {
-        showToast(`Could not resolve conflict on server (HTTP ${res.status || 'offline'}).`);
-        return;
-      }
-      await syncWithServer();
-      return;
-    }
+  // ---------- Conflict Resolution (serialized FIFO queue + idempotent 409 + inline error states) ----------
+  const executeSingleConflictResolve = useCallback(
+    async (
+      conflictItem: Item,
+      resolution: ConflictResolution,
+      opts?: { skipSync?: boolean; silentSuccess?: boolean }
+    ): Promise<'ok' | 'already' | 'error'> => {
+      if (authStatus.mode === 'live' && authStatus.authenticated) {
+        const res = await apiResolveConflict(conflictItem.id, resolution);
+        const alreadySettled =
+          !res.ok &&
+          ((res.status === 409 && res.errorCode === 'CONFLICT_ALREADY_RESOLVED') ||
+            (res.status === 404 && res.errorCode === 'CONFLICT_NOT_FOUND'));
 
-    const details = conflictItem.conflictDetails;
-    if (details && resolution === 'apply_mine' && details.entityType === 'note') {
-      const targetNote = await db.notes.get(details.entityId);
-      if (targetNote) {
-        await mutateLocalEntity('note', targetNote.id, 'upsert', details.localPatch, targetNote.version);
-      }
-    } else if (details && resolution === 'keep_both' && details.entityType === 'note') {
-      const targetNote = await db.notes.get(details.entityId);
-      const copyId = newId();
-      await mutateLocalEntity(
-        'note',
-        copyId,
-        'upsert',
-        {
-          title: `${targetNote?.title ?? 'Conflict'} (local copy)`,
-          folder: targetNote?.folder ?? 'General',
-          bodyMd: String(details.localPatch['bodyMd'] ?? ''),
-          linkedItemId: null,
-          linkedProjectId: targetNote?.linkedProjectId ?? null,
-          triageHash: null,
-        },
-        0
-      );
-    }
+        if (res.ok || alreadySettled) {
+          // Show crisp ✓ Done morph briefly, then mark resolved locally so the card folds out smoothly
+          setResolvingConflicts((prev) => ({
+            ...prev,
+            [conflictItem.id]: { status: 'resolved', action: resolution },
+          }));
 
-    await mutateLocalEntity('item', conflictItem.id, 'upsert', { status: 'done' }, conflictItem.version);
-    await reloadLocalState();
-    void syncWithServer();
-  };
+          // Optimistically mark local row done so the Attention badge ticks down immediately
+          const localRow = await db.items.get(conflictItem.id);
+          if (localRow) {
+            await db.items.put({ ...localRow, status: 'done', updatedAt: new Date().toISOString() });
+          }
+
+          window.setTimeout(() => {
+            void reloadLocalState();
+            setResolvingConflicts((prev) => {
+              const copy = { ...prev };
+              delete copy[conflictItem.id];
+              return copy;
+            });
+          }, 220);
+
+          if (!opts?.skipSync) {
+            void syncWithServer();
+          }
+
+          if (!opts?.silentSuccess) {
+            pushToast({
+              id: `conflict-ok-${conflictItem.id}`,
+              tone: alreadySettled ? 'info' : 'success',
+              title: alreadySettled
+                ? 'Already resolved'
+                : resolution === 'apply_mine'
+                  ? 'Kept your version'
+                  : resolution === 'keep_both'
+                    ? 'Saved both copies'
+                    : 'Kept latest version',
+              durationMs: 2800,
+            });
+          }
+          return alreadySettled ? 'already' : 'ok';
+        }
+
+        // Genuine failure: keep card visible, unlock buttons, shake + inline Retry + persistent alert toast
+        const friendlyMsg =
+          res.status === 401
+            ? 'Your session expired — please sign in again.'
+            : res.status === 429
+              ? 'Too many requests at once. Wait a second and tap Retry.'
+              : res.status === 0
+                ? 'You appear to be offline — your version is still safe.'
+                : 'Could not save that choice. Your version is still safe.';
+
+        setResolvingConflicts((prev) => ({
+          ...prev,
+          [conflictItem.id]: { status: 'error', action: resolution, error: friendlyMsg },
+        }));
+
+        if (res.status === 401) {
+          setAuthStatus((prev) => ({ ...prev, authenticated: false }));
+        }
+
+        pushToast({
+          id: `conflict-err-${conflictItem.id}`,
+          tone: 'error',
+          title: 'Conflict not resolved',
+          description: friendlyMsg,
+          actionLabel: res.status === 401 ? undefined : 'Retry',
+          onAction:
+            res.status === 401
+              ? undefined
+              : () => {
+                  dismissToast(`conflict-err-${conflictItem.id}`);
+                  void handleResolveConflict(conflictItem, resolution);
+                },
+        });
+        return 'error';
+      }
+
+      // Offline / local preview mode
+      const details = conflictItem.conflictDetails;
+      if (details && resolution === 'apply_mine' && details.entityType === 'note') {
+        const targetNote = await db.notes.get(details.entityId);
+        if (targetNote) {
+          await mutateLocalEntity('note', targetNote.id, 'upsert', details.localPatch, targetNote.version);
+        }
+      } else if (details && resolution === 'keep_both' && details.entityType === 'note') {
+        const targetNote = await db.notes.get(details.entityId);
+        const copyId = newId();
+        await mutateLocalEntity(
+          'note',
+          copyId,
+          'upsert',
+          {
+            title: `${targetNote?.title ?? 'Conflict'} (local copy)`,
+            folder: targetNote?.folder ?? 'General',
+            bodyMd: String(details.localPatch['bodyMd'] ?? ''),
+            linkedItemId: null,
+            linkedProjectId: targetNote?.linkedProjectId ?? null,
+            triageHash: null,
+          },
+          0
+        );
+      }
+
+      await mutateLocalEntity('item', conflictItem.id, 'upsert', { status: 'done' }, conflictItem.version);
+      setResolvingConflicts((prev) => ({
+        ...prev,
+        [conflictItem.id]: { status: 'resolved', action: resolution },
+      }));
+      window.setTimeout(() => {
+        void reloadLocalState();
+        setResolvingConflicts((prev) => {
+          const copy = { ...prev };
+          delete copy[conflictItem.id];
+          return copy;
+        });
+      }, 220);
+      if (!opts?.skipSync) void syncWithServer();
+      return 'ok';
+    },
+    [authStatus.mode, authStatus.authenticated, dismissToast, pushToast, reloadLocalState, syncWithServer]
+  );
+
+  const handleResolveConflict = useCallback(
+    (conflictItem: Item, resolution: ConflictResolution) => {
+      // Prevent duplicate clicks on the same card from ever entering the queue twice
+      if (conflictQueuedIdsRef.current.has(conflictItem.id)) return;
+      conflictQueuedIdsRef.current.add(conflictItem.id);
+
+      setResolvingConflicts((prev) => ({
+        ...prev,
+        [conflictItem.id]: { status: 'pending', action: resolution },
+      }));
+
+      conflictQueueRef.current = conflictQueueRef.current
+        .then(async () => {
+          await executeSingleConflictResolve(conflictItem, resolution);
+        })
+        .catch(() => {
+          setResolvingConflicts((prev) => ({
+            ...prev,
+            [conflictItem.id]: {
+              status: 'error',
+              action: resolution,
+              error: 'Unexpected error. Tap Retry to try again.',
+            },
+          }));
+        })
+        .finally(() => {
+          conflictQueuedIdsRef.current.delete(conflictItem.id);
+        });
+    },
+    [executeSingleConflictResolve]
+  );
+
+  const handleBulkResolveConflicts = useCallback(
+    (conflictItems: Item[], resolution: ConflictResolution) => {
+      const pendingTargets = conflictItems.filter((c) => !conflictQueuedIdsRef.current.has(c.id));
+      if (pendingTargets.length === 0) return;
+
+      for (const c of pendingTargets) {
+        conflictQueuedIdsRef.current.add(c.id);
+      }
+
+      setResolvingConflicts((prev) => {
+        const next = { ...prev };
+        for (const c of pendingTargets) {
+          next[c.id] = { status: 'pending', action: resolution };
+        }
+        return next;
+      });
+
+      const progressToastId = 'bulk-conflict-progress';
+      setBulkProgress({ done: 0, total: pendingTargets.length });
+      pushToast({
+        id: progressToastId,
+        tone: 'progress',
+        title: `Resolving ${pendingTargets.length} conflicts…`,
+        description: `0 of ${pendingTargets.length} completed`,
+        dismissible: false,
+      });
+
+      conflictQueueRef.current = conflictQueueRef.current.then(async () => {
+        let resolvedCount = 0;
+        let failedCount = 0;
+        try {
+          for (let i = 0; i < pendingTargets.length; i++) {
+            const target = pendingTargets[i]!;
+            const outcome = await executeSingleConflictResolve(target, resolution, {
+              skipSync: true,
+              silentSuccess: true,
+            });
+            conflictQueuedIdsRef.current.delete(target.id);
+            if (outcome === 'error') failedCount += 1;
+            else resolvedCount += 1;
+
+            setBulkProgress({ done: i + 1, total: pendingTargets.length });
+            pushToast({
+              id: progressToastId,
+              tone: 'progress',
+              title: `Resolving ${pendingTargets.length} conflicts…`,
+              description: `${i + 1} of ${pendingTargets.length} completed`,
+              dismissible: false,
+            });
+          }
+          await syncWithServer();
+          dismissToast(progressToastId);
+          if (failedCount > 0) {
+            pushToast({
+              tone: 'warning',
+              title: `Cleared ${resolvedCount} of ${pendingTargets.length} conflicts`,
+              description: `${failedCount} failed — tap Retry directly on the highlighted card${failedCount === 1 ? '' : 's'}.`,
+              durationMs: 7000,
+            });
+          } else {
+            pushToast({
+              tone: 'success',
+              title: `Cleared ${resolvedCount} conflict${resolvedCount === 1 ? '' : 's'}`,
+              description: 'All duplicate items are resolved and synced.',
+              durationMs: 4000,
+            });
+          }
+        } finally {
+          for (const c of pendingTargets) {
+            conflictQueuedIdsRef.current.delete(c.id);
+          }
+          setBulkProgress(null);
+        }
+      });
+    },
+    [dismissToast, executeSingleConflictResolve, pushToast, syncWithServer]
+  );
 
   const handleSimulateConflict = async () => {
     const targetNote = notes.find((n) => !isCanvasNote(n));
@@ -894,11 +1156,14 @@ export function App() {
   const handleCommitAiPlan = async (plan: ProposalPlan, proposalId: string | null) => {
     if (proposalId && authStatus.mode === 'live') {
       await syncWithServer();
-      setUndoToast({
-        message: `${plan.operations.length} actions applied`,
-        proposalId,
-        createdItemIds: [],
-        createdNoteIds: [],
+      const undoPayload = { proposalId, createdItemIds: [], createdNoteIds: [] };
+      pushToast({
+        id: `ai-undo-${proposalId}`,
+        tone: 'success',
+        title: `${plan.operations.length} action${plan.operations.length === 1 ? '' : 's'} applied`,
+        durationMs: 7000,
+        actionLabel: 'Undo',
+        onAction: () => void handleUndoAiPlan(undoPayload),
       });
       return;
     }
@@ -990,37 +1255,52 @@ export function App() {
 
     await reloadLocalState();
     if (createdItemIds[0]) setSelectedId(createdItemIds[0]);
-    setUndoToast({
-      message: `${plan.operations.length} actions applied`,
-      proposalId,
-      createdItemIds,
-      createdNoteIds,
+    const undoPayload = { proposalId, createdItemIds, createdNoteIds };
+    pushToast({
+      id: `ai-undo-${proposalId ?? 'local'}`,
+      tone: 'success',
+      title: `${plan.operations.length} action${plan.operations.length === 1 ? '' : 's'} applied`,
+      durationMs: 7000,
+      actionLabel: 'Undo',
+      onAction: () => void handleUndoAiPlan(undoPayload),
     });
     void syncWithServer();
   };
 
-  const handleUndoAiPlan = async () => {
-    if (!undoToast) return;
-    if (undoToast.proposalId && authStatus.mode === 'live') {
-      const res = await apiUndoProposal(undoToast.proposalId);
+  const handleUndoAiPlan = async (payload: {
+    proposalId: string | null;
+    createdItemIds: string[];
+    createdNoteIds: string[];
+  }) => {
+    if (payload.proposalId && authStatus.mode === 'live') {
+      const res = await apiUndoProposal(payload.proposalId);
       if (!res.ok) {
-        showToast(`Could not undo on server (HTTP ${res.status || 'offline'}).`);
+        pushToast({
+          tone: 'error',
+          title: 'Could not undo AI changes',
+          description:
+            res.status === 0
+              ? 'You appear to be offline. Reconnect and tap Retry.'
+              : 'The server could not revert those changes right now.',
+          actionLabel: 'Retry',
+          onAction: () => void handleUndoAiPlan(payload),
+        });
         return;
       }
-      setUndoToast(null);
       await syncWithServer();
+      pushToast({ tone: 'info', title: 'AI changes undone', durationMs: 3200 });
       return;
     }
-    for (const id of undoToast.createdItemIds) {
+    for (const id of payload.createdItemIds) {
       const existing = await db.items.get(id);
       if (existing) await mutateLocalEntity('item', id, 'delete', {}, existing.version);
     }
-    for (const id of undoToast.createdNoteIds) {
+    for (const id of payload.createdNoteIds) {
       const existing = await db.notes.get(id);
       if (existing) await mutateLocalEntity('note', id, 'delete', {}, existing.version);
     }
-    setUndoToast(null);
     await reloadLocalState();
+    pushToast({ tone: 'info', title: 'AI changes undone', durationMs: 3200 });
     void syncWithServer();
   };
 
@@ -1180,6 +1460,15 @@ export function App() {
                 : 'flex-1 min-h-0 overflow-y-auto subtle-scroll'
             }
           >
+            <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={view}
+              initial={{ opacity: 0, y: view === 'canvas' || view === 'notes' ? 0 : 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, transition: { duration: view === 'canvas' ? 0.05 : 0.09 } }}
+              transition={VIEW_TRANSITION}
+              className={view === 'canvas' || view === 'notes' ? 'h-full' : ''}
+            >
             {view === 'today' && (
               <>
                 <div className="md:hidden h-full">
@@ -1234,6 +1523,8 @@ export function App() {
                 stalledOps={stalledOps}
                 selectedId={selectedId}
                 debugMode={debugMode}
+                resolvingConflicts={resolvingConflicts}
+                bulkProgress={bulkProgress}
                 onSelect={(id) => {
                   setSelectedId(id);
                   setInspectorOpen(true);
@@ -1241,7 +1532,8 @@ export function App() {
                 onToggleDone={(item) =>
                   void handleUpdateItem(item, { status: item.status === 'done' ? 'todo' : 'done' })
                 }
-                onResolveConflict={(conflict, res) => void handleResolveConflict(conflict, res)}
+                onResolveConflict={(conflict, res) => handleResolveConflict(conflict, res)}
+                onBulkResolveConflicts={(list, res) => handleBulkResolveConflicts(list, res)}
                 onQuickPasteCapture={(txt) => void handleQuickPasteCapture(txt)}
                 onConvertCaptureToItem={(cap) => void handleConvertCaptureToItem(cap)}
                 onConvertCaptureToNote={(cap) => void handleConvertCaptureToNote(cap)}
@@ -1335,115 +1627,100 @@ export function App() {
                 }}
               />
             )}
+            </motion.div>
+            </AnimatePresence>
           </div>
 
           {/* Non-jarring SW update banner */}
-          {swUpdateReg && (
-            <div
-              className="absolute bottom-4 right-5 z-40 px-4 py-2.5 rounded-[8px] flex items-center gap-3 text-xs"
-              style={{
-                backgroundColor: 'var(--t-elevated)',
-                border: '1px solid var(--t-line-strong)',
-                boxShadow: 'var(--t-shadow-modal)',
-              }}
-            >
-              <span>A newer version of Triage is ready.</span>
-              <button
-                type="button"
-                onClick={() => {
-                  swUpdateReg.waiting?.postMessage({ type: 'SKIP_WAITING' });
-                  window.location.reload();
+          <AnimatePresence>
+            {swUpdateReg && (
+              <motion.div
+                initial={{ opacity: 0, y: 14, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 10 }}
+                transition={VIEW_TRANSITION}
+                className="fixed bottom-20 md:bottom-5 left-4 z-[1750] px-4 py-2.5 rounded-[9px] flex items-center gap-3 text-xs"
+                style={{
+                  backgroundColor: 'var(--t-elevated)',
+                  border: '1px solid var(--t-line-strong)',
+                  boxShadow: 'var(--t-shadow-modal)',
                 }}
-                className="font-medium underline underline-offset-2 cursor-pointer"
-                style={{ color: 'var(--t-accent)' }}
               >
-                Reload
-              </button>
-            </div>
-          )}
+                <span>A newer version of Triage is ready.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    swUpdateReg.waiting?.postMessage({ type: 'SKIP_WAITING' });
+                    window.location.reload();
+                  }}
+                  className="font-medium underline underline-offset-2 cursor-pointer"
+                  style={{ color: 'var(--t-accent)' }}
+                >
+                  Reload
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
-          {/* General status / error toast */}
-          {noticeToast && (
-            <div
-              className="absolute top-14 right-5 z-40 px-4 py-2.5 rounded-[8px] text-xs max-w-sm"
-              style={{
-                backgroundColor: 'var(--t-elevated)',
-                border: '1px solid var(--t-line-strong)',
-                boxShadow: 'var(--t-shadow-modal)',
-              }}
-            >
-              {noticeToast}
-            </div>
-          )}
-
-          {/* AI Undo toast */}
-          {undoToast && (
-            <div
-              className="absolute top-14 right-5 z-40 px-4 py-2.5 rounded-[8px] flex items-center gap-4 text-xs"
-              style={{
-                backgroundColor: 'var(--t-elevated)',
-                border: '1px solid var(--t-line-strong)',
-                boxShadow: 'var(--t-shadow-modal)',
-              }}
-            >
-              <span>{undoToast.message}</span>
-              <button
-                type="button"
-                onClick={() => void handleUndoAiPlan()}
-                className="font-medium underline underline-offset-2 cursor-pointer"
-                style={{ color: 'var(--t-ink-1)' }}
-              >
-                Undo
-              </button>
-            </div>
-          )}
+          {/* Accessible Stacked Notification System (errors persist with Retry!) */}
+          <ToastStack toasts={toasts} onDismiss={dismissToast} />
         </main>
       </div>
 
       {/* Mobile More Sheet (<768px) */}
-      {mobileMoreOpen && (
-        <div
-          className="fixed inset-0 z-[1400] md:hidden flex items-end"
-          style={{ backgroundColor: 'var(--t-overlay)' }}
-          onClick={() => setMobileMoreOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full rounded-t-[14px] p-4 space-y-1 pb-6"
-            style={{
-              backgroundColor: 'var(--t-elevated)',
-              borderTop: '1px solid var(--t-line-strong)',
-            }}
+      <AnimatePresence>
+        {mobileMoreOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
+            className="fixed inset-0 z-[1400] md:hidden flex items-end"
+            style={{ backgroundColor: 'var(--t-overlay)' }}
+            onClick={() => setMobileMoreOpen(false)}
           >
-            {[
-              { label: 'Roadmap', icon: GanttChart, onRun: () => navigateToView('roadmap') },
-              { label: 'Canvas', icon: PenTool, onRun: () => navigateToView('canvas') },
-              { label: 'Projects', icon: FolderKanban, onRun: () => navigateToView('projects') },
-              {
-                label: 'Settings',
-                icon: Settings,
-                onRun: () => {
-                  setMobileMoreOpen(false);
-                  setSettingsOpen(true);
+            <motion.div
+              initial={{ y: 40, opacity: 0.85 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 36, opacity: 0 }}
+              transition={{ duration: 0.18, ease: TRIAGE_EASE }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full rounded-t-[14px] p-4 space-y-1 pb-6"
+              style={{
+                backgroundColor: 'var(--t-elevated)',
+                borderTop: '1px solid var(--t-line-strong)',
+              }}
+            >
+              {[
+                { label: 'Roadmap', icon: GanttChart, onRun: () => navigateToView('roadmap') },
+                { label: 'Canvas', icon: PenTool, onRun: () => navigateToView('canvas') },
+                { label: 'Projects', icon: FolderKanban, onRun: () => navigateToView('projects') },
+                {
+                  label: 'Settings',
+                  icon: Settings,
+                  onRun: () => {
+                    setMobileMoreOpen(false);
+                    setSettingsOpen(true);
+                  },
                 },
-              },
-            ].map((row) => {
-              const Icon = row.icon;
-              return (
-                <button
-                  key={row.label}
-                  type="button"
-                  onClick={row.onRun}
-                  className="w-full min-h-[44px] px-3 rounded-[8px] flex items-center gap-3 text-left text-[14px] row-hover"
-                >
-                  <Icon size={16} strokeWidth={1.5} style={{ color: 'var(--t-ink-3)' }} />
-                  <span>{row.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+              ].map((row) => {
+                const Icon = row.icon;
+                return (
+                  <button
+                    key={row.label}
+                    type="button"
+                    onClick={row.onRun}
+                    className="w-full min-h-[44px] px-3 rounded-[8px] flex items-center gap-3 text-left text-[14px] row-hover"
+                  >
+                    <Icon size={16} strokeWidth={1.5} style={{ color: 'var(--t-ink-3)' }} />
+                    <span>{row.label}</span>
+                  </button>
+                );
+              })}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Persistent Mobile Bottom Navigation (<768px) — ALL 4 tabs switch real views! */}
       <nav

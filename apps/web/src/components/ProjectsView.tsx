@@ -370,15 +370,21 @@ export function ProjectsView({
             ))}
           </div>
 
-          {formOpen && (
-            <form
-              onSubmit={handleSubmit}
-              className="rounded-[8px] p-4 space-y-3.5 specular-top"
-              style={{
-                backgroundColor: 'var(--t-elevated)',
-                border: '1px solid var(--t-line-strong)',
-              }}
-            >
+          <AnimatePresence initial={false}>
+            {formOpen && (
+              <motion.form
+                key="project-form"
+                initial={{ opacity: 0, y: -8, scale: 0.99 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -6, scale: 0.99 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                onSubmit={handleSubmit}
+                className="rounded-[8px] p-4 space-y-3.5 specular-top"
+                style={{
+                  backgroundColor: 'var(--t-elevated)',
+                  border: '1px solid var(--t-line-strong)',
+                }}
+              >
               <div className="flex items-center justify-between text-xs font-medium">
                 <span>{editing ? `Edit ${editing.name}` : 'Create project'}</span>
                 <button
@@ -494,8 +500,9 @@ export function ProjectsView({
                   {editing ? 'Save changes' : 'Create project'}
                 </button>
               </div>
-            </form>
-          )}
+              </motion.form>
+            )}
+          </AnimatePresence>
 
           {projects.filter((p) => !p.deletedAt).length === 0 ? (
             <div

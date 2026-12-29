@@ -127,7 +127,7 @@ export async function apiGetSnapshot(): Promise<{
 export async function apiResolveConflict(
   conflictItemId: string,
   resolution: 'keep_server' | 'apply_mine' | 'keep_both'
-): Promise<{ ok: boolean; status: number }> {
+): Promise<{ ok: boolean; status: number; errorCode?: string }> {
   try {
     const res = await fetch(`/api/sync/conflicts/${encodeURIComponent(conflictItemId)}/resolve`, {
       method: 'POST',
@@ -135,9 +135,13 @@ export async function apiResolveConflict(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ resolution }),
     });
-    return { ok: res.ok, status: res.status };
+    if (res.ok) {
+      return { ok: true, status: res.status };
+    }
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, status: res.status, errorCode: body.error };
   } catch {
-    return { ok: false, status: 0 };
+    return { ok: false, status: 0, errorCode: 'NETWORK_ERROR' };
   }
 }
 

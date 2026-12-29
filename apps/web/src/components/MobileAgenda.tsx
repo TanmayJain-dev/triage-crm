@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import { CheckCircle2, Circle } from 'lucide-react';
 import { toLocalDateIso } from '@triage/shared';
 import type { Item } from '@triage/shared';
+import { SNAP_SPRING } from '../lib/motion.ts';
 
 interface MobileAgendaProps {
   items: Item[];
@@ -104,17 +106,24 @@ export function MobileAgenda({
               key={d.iso}
               type="button"
               onClick={() => setDayOffset(d.offset)}
-              className="min-w-[44px] min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-[8px] cursor-pointer"
+              className="relative min-w-[44px] min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-[8px] cursor-pointer"
               style={{
-                backgroundColor: active ? 'var(--t-active)' : 'transparent',
                 color: active ? 'var(--t-ink-1)' : 'var(--t-ink-3)',
                 fontWeight: active ? 500 : 400,
               }}
             >
-              <span className="text-[11px]">{d.weekday}</span>
-              <span>{d.dateNum}</span>
+              {active && (
+                <motion.span
+                  layoutId="mobile-day-pill"
+                  transition={SNAP_SPRING}
+                  className="absolute inset-0 rounded-[8px]"
+                  style={{ backgroundColor: 'var(--t-active)' }}
+                />
+              )}
+              <span className="relative z-10 text-[11px]">{d.weekday}</span>
+              <span className="relative z-10">{d.dateNum}</span>
               <span
-                className="w-1 h-1 rounded-full"
+                className="relative z-10 w-1 h-1 rounded-full"
                 style={{
                   backgroundColor: count > 0 ? 'var(--t-accent)' : 'transparent',
                 }}

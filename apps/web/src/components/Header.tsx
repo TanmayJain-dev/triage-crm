@@ -1,6 +1,8 @@
+import { AnimatePresence, motion } from 'motion/react';
 import { PanelLeft, PanelRight, Plus, RefreshCw, X } from 'lucide-react';
 import type { Bucket } from '@triage/shared';
 import type { NavView } from './Sidebar.tsx';
+import { VIEW_TRANSITION } from '../lib/motion.ts';
 
 interface HeaderProps {
   view: NavView;
@@ -104,12 +106,25 @@ export function Header({
           title={isOnline ? 'Sync now' : 'Offline — changes will sync when reconnected'}
         >
           <RefreshCw size={13} strokeWidth={1.5} className={isSyncing ? 'animate-spin' : ''} />
-          <span className="hidden sm:inline">
-            {!isOnline
-              ? 'Offline'
-              : unsyncedCount > 0
-                ? `${unsyncedCount} pending`
-                : 'Up to date'}
+          <span className="hidden sm:inline overflow-hidden">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span
+                key={!isOnline ? 'offline' : isSyncing ? 'syncing' : unsyncedCount > 0 ? `pending-${unsyncedCount}` : 'ok'}
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={VIEW_TRANSITION}
+                className="inline-block"
+              >
+                {!isOnline
+                  ? 'Offline'
+                  : isSyncing && unsyncedCount > 0
+                    ? 'Saving…'
+                    : unsyncedCount > 0
+                      ? `${unsyncedCount} pending`
+                      : 'Up to date'}
+              </motion.span>
+            </AnimatePresence>
           </span>
         </button>
 
