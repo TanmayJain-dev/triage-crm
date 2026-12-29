@@ -14,39 +14,61 @@ const DRIVE_FILE_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
 const GEMINI_MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$/;
 
 let schemaEnsured = false;
+let schemaInFlight: Promise<void> | null = null;
 
 async function ensureAcademicsSchema(client: Client): Promise<void> {
   if (schemaEnsured) return;
-  await client.query(`
-    CREATE TABLE IF NOT EXISTS drive_index (
-      file_id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      folder_path TEXT NOT NULL DEFAULT '',
-      mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
-      size_bytes BIGINT NOT NULL DEFAULT 0,
-      modified_time TEXT,
-      summary TEXT NOT NULL DEFAULT '',
-      ocr_text TEXT NOT NULL DEFAULT '',
-      topics TEXT[] NOT NULL DEFAULT '{}'::text[],
-      course_code TEXT,
-      doc_type TEXT NOT NULL DEFAULT 'file',
-      search_tsv TSVECTOR GENERATED ALWAYS AS (
-        setweight(to_tsvector('english', coalesce(name, '')), 'A') ||
-        setweight(to_tsvector('english', coalesce(course_code, '') || ' ' || coalesce(folder_path, '')), 'B') ||
-        setweight(to_tsvector('english', coalesce(summary, '')), 'B') ||
-        setweight(to_tsvector('english', coalesce(ocr_text, '')), 'C')
-      ) STORED,
-      indexed_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    );
-    CREATE INDEX IF NOT EXISTS idx_drive_index_tsv ON drive_index USING GIN (search_tsv);
-    CREATE INDEX IF NOT EXISTS idx_drive_index_folder ON drive_index (folder_path);
-    CREATE TABLE IF NOT EXISTS academic_cache (
-      key TEXT PRIMARY KEY,
-      payload JSONB NOT NULL,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    );
-  `);
-  schemaEnsured = true;
+  if (schemaInFlight) {
+    await schemaInFlight;
+    return;
+  }
+  const run = (async () => {
+    // Serialize concurrent cold-boot DDL across Workers isolates so Postgres never hits 23505 on pg_type
+    await client.query(`SELECT pg_advisory_lock(8842101)`);
+    try {
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS drive_index (
+          file_id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          folder_path TEXT NOT NULL DEFAULT '',
+          mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+          size_bytes BIGINT NOT NULL DEFAULT 0,
+          modified_time TEXT,
+          summary TEXT NOT NULL DEFAULT '',
+          ocr_text TEXT NOT NULL DEFAULT '',
+          topics TEXT[] NOT NULL DEFAULT '{}'::text[],
+          course_code TEXT,
+          doc_type TEXT NOT NULL DEFAULT 'file',
+          search_tsv TSVECTOR GENERATED ALWAYS AS (
+            setweight(to_tsvector('english', coalesce(name, '')), 'A') ||
+            setweight(to_tsvector('english', coalesce(course_code, '') || ' ' || coalesce(folder_path, '')), 'B') ||
+            setweight(to_tsvector('english', coalesce(summary, '')), 'B') ||
+            setweight(to_tsvector('english', coalesce(ocr_text, '')), 'C')
+          ) STORED,
+          indexed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+      `);
+      await client.query(`CREATE INDEX IF NOT EXISTS idx_drive_index_tsv ON drive_index USING GIN (search_tsv)`);
+      await client.query(`CREATE INDEX IF NOT EXISTS idx_drive_index_folder ON drive_index (folder_path)`);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS academic_cache (
+          key TEXT PRIMARY KEY,
+          payload JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+      `);
+      schemaEnsured = true;
+    } finally {
+      await client.query(`SELECT pg_advisory_unlock(8842101)`).catch(() => {});
+    }
+  })();
+
+  schemaInFlight = run;
+  try {
+    await run;
+  } finally {
+    schemaInFlight = null;
+  }
 }
 
 // Verified GGSIPU B.Tech Scheme Credits Map (from CampusIQ)
@@ -278,6 +300,13 @@ function isTextLike(name: string, mimeType: string): boolean {
 
 export const academicsRoutes = new Hono<AppHonoEnv>();
 academicsRoutes.use('*', requireAuth);
+academicsRoutes.onError((err, c) => {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  return c.json({ error: 'ACADEMICS_INTERNAL_ERROR', code: code || undefined }, 500);
+});
 
 academicsRoutes.get('/config', async (c) => {
   const data = await withRequestPgClient(c, async (client) => {

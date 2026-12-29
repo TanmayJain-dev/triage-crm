@@ -592,7 +592,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
           <div className="flex items-center gap-2 font-mono-num">
             <span>{indexStats ? `${indexStats.totalIndexed} indexed` : 'Search ready'}</span>
             {indexStats && !indexStats.geminiConfigured && (
-              <span>· Add GEMINI_API_KEY on Worker for scanned PDF/image OCR</span>
+              <span>· Filename search active (smart PDF OCR needs a Gemini API key)</span>
             )}
           </div>
           {driveConnected === false && (
@@ -931,8 +931,8 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                   </div>
                   <div className="min-w-0">
                     <div className="text-[13.5px] font-medium">Attendance</div>
-                    <div className="text-[11px] font-mono-num truncate" style={{ color: attendance ? (attendance.overall.percentage >= 75 ? 'var(--t-ok)' : 'var(--t-warn)') : 'var(--t-ink-3)' }}>
-                      {attendance ? `${attendance.overall.percentage}% overall` : 'EduMarshal sync'}
+                    <div className="text-[11px] font-mono-num" style={{ color: attendance ? (attendance.overall.percentage >= 75 ? 'var(--t-ok)' : 'var(--t-warn)') : 'var(--t-ink-3)' }}>
+                      {attendance ? `${attendance.overall.percentage}%` : 'EduMarshal'}
                     </div>
                   </div>
                 </button>
@@ -948,8 +948,8 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                   </div>
                   <div className="min-w-0">
                     <div className="text-[13.5px] font-medium">Exam Results</div>
-                    <div className="text-[11px] font-mono-num truncate" style={{ color: 'var(--t-ink-3)' }}>
-                      {results?.overall.cgpa != null ? `CGPA ${results.overall.cgpa}` : 'GGSIPU ExamWeb'}
+                    <div className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                      {results?.overall.cgpa != null ? `CGPA ${results.overall.cgpa}` : 'GGSIPU Portal'}
                     </div>
                   </div>
                 </button>
@@ -996,8 +996,8 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                   </div>
                   <div className="min-w-0">
                     <div className="text-[13.5px] font-medium">Past Results</div>
-                    <div className="text-[11px] truncate" style={{ color: 'var(--t-ink-3)' }}>
-                      School &amp; college marks
+                    <div className="text-[11px]" style={{ color: 'var(--t-ink-3)' }}>
+                      Marks archive
                     </div>
                   </div>
                 </button>
@@ -1427,7 +1427,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                 <span>
                   {portalStatus?.edumarshal.configured
                     ? `Update EduMarshal login (saved for ${portalStatus.edumarshal.username})`
-                    : 'Connect EduMarshal (encrypted in Neon)'}
+                    : 'Connect EduMarshal (encrypted & stored securely)'}
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
