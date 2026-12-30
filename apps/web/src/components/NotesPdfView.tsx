@@ -16,20 +16,27 @@ import { Suspense, lazy } from 'react';
 import type { ViewableDriveFile } from './UniversalFileViewer.tsx';
 
 const UniversalFileViewer = lazy(() => import('./UniversalFileViewer.tsx'));
+const PdfReader = lazy(() => import('./PdfReader.tsx'));
 import { formatRelativeTime, isCanvasNote } from '@triage/shared';
 import type { Note } from '@triage/shared';
 import { clearDraft, getDraft, getNoteById, saveDraftStrict } from '../db/dexie.ts';
 import { getDriveFileContentUrl, getDriveStatus, listDriveFiles } from '../lib/drive.ts';
 import type { DriveFileSummary } from '../lib/drive.ts';
+import type { RouteFileRef } from '../lib/router.ts';
 import { Select } from './Select.tsx';
 
 interface NotesPdfViewProps {
   notes: Note[];
+  notesLoaded?: boolean;
   initialNoteId?: string | null;
+  initialFile?: RouteFileRef | null;
+  onSelectNote?: (noteId: string | null, mode?: 'push' | 'replace') => void;
+  onFileChange?: (file: RouteFileRef | null, mode?: 'push' | 'replace') => void;
   onSaveNote: (note: Note, patch: Partial<Note>) => void;
   onCreateNote: (title: string, folder: string) => Promise<string | void> | void;
   onDeleteNote: (note: Note) => void;
   onExportJson: () => void;
+  onNotify?: (msg: string, tone?: 'info' | 'success' | 'error' | 'warn') => void;
 }
 
 /**
@@ -83,11 +90,16 @@ function SafeMarkdownPreview({ text }: { text: string }) {
 
 export function NotesPdfView({
   notes,
+  notesLoaded = true,
   initialNoteId,
+  initialFile,
+  onSelectNote,
+  onFileChange,
   onSaveNote,
   onCreateNote,
   onDeleteNote,
   onExportJson,
+  onNotify,
 }: NotesPdfViewProps) {
   const markdownNotes = useMemo(
     () => notes.filter((n) => !n.deletedAt && !isCanvasNote(n)),
@@ -97,6 +109,7 @@ export function NotesPdfView({
   const [selectedNoteId, setSelectedNoteId] = useState<string>(
     initialNoteId || markdownNotes[0]?.id || ''
   );
+  const prevInitialNoteIdRef = useRef<string | null | undefined>(initialNoteId);
   const [search, setSearch] = useState('');
   const [folderFilter, setFolderFilter] = useState<string>('All');
   const [draftTitle, setDraftTitle] = useState('');
@@ -110,7 +123,16 @@ export function NotesPdfView({
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   const [pdfFilename, setPdfFilename] = useState<string>('');
   const [activeDriveFile, setActiveDriveFile] = useState<ViewableDriveFile | null>(null);
-  const [fullViewerFile, setFullViewerFile] = useState<ViewableDriveFile | null>(null);
+  const [fullViewerFile, setFullViewerFile] = useState<ViewableDriveFile | null>(() =>
+    initialFile
+      ? {
+          id: initialFile.id,
+          name: initialFile.name,
+          mimeType: initialFile.mimeType,
+          folderPath: initialFile.folderPath,
+        }
+      : null
+  );
   const [driveConnected, setDriveConnected] = useState(false);
   const [driveQuery, setDriveQuery] = useState('');
   const [driveFiles, setDriveFiles] = useState<DriveFileSummary[]>([]);
@@ -119,9 +141,11 @@ export function NotesPdfView({
 
   const saveTimerRef = useRef<number | null>(null);
   const pendingFlushRef = useRef<(() => void) | null>(null);
+  const noteDirtyRef = useRef(false);
 
   const selectedNote =
-    markdownNotes.find((n) => n.id === selectedNoteId) ?? markdownNotes[0] ?? null;
+    markdownNotes.find((n) => n.id === selectedNoteId) ??
+    (notesLoaded || markdownNotes.length > 0 ? markdownNotes[0] ?? null : null);
 
   const flushPendingSave = useCallback(() => {
     if (saveTimerRef.current) {
@@ -135,12 +159,34 @@ export function NotesPdfView({
     }
   }, []);
 
+  // Sync only when initialNoteId prop genuinely changes (popstate / external jump),
+  // NEVER clobbering user switches on Dexie autosave ticks.
   useEffect(() => {
-    if (initialNoteId && markdownNotes.some((n) => n.id === initialNoteId)) {
+    if (initialNoteId === prevInitialNoteIdRef.current) return;
+    prevInitialNoteIdRef.current = initialNoteId;
+    if (initialNoteId) {
       flushPendingSave();
       setSelectedNoteId(initialNoteId);
     }
-  }, [initialNoteId, markdownNotes, flushPendingSave]);
+  }, [initialNoteId, flushPendingSave]);
+
+  // Sync fullViewerFile with URL ?file= on Back/Forward navigation
+  useEffect(() => {
+    if (!initialFile) {
+      setFullViewerFile((prev) => (prev ? null : prev));
+      return;
+    }
+    setFullViewerFile((prev) =>
+      prev && prev.id === initialFile.id
+        ? prev
+        : {
+            id: initialFile.id,
+            name: initialFile.name,
+            mimeType: initialFile.mimeType,
+            folderPath: initialFile.folderPath,
+          }
+    );
+  }, [initialFile?.id, initialFile?.name, initialFile?.mimeType, initialFile?.folderPath]);
 
   // Separate effect for PDF Blob URL cleanup (NEVER cancels pending note autosave!)
   useEffect(() => {
@@ -154,6 +200,9 @@ export function NotesPdfView({
     let active = true;
     void getDriveStatus().then((st) => {
       if (!active) return;
+      if (st.error) {
+        setDriveError(`Could not check Google Drive status (${st.error}).`);
+      }
       setDriveConnected(st.connected);
       if (st.connected) {
         setDriveLoading(true);
@@ -161,6 +210,7 @@ export function NotesPdfView({
           if (!active) return;
           setDriveLoading(false);
           if (res.ok) setDriveFiles(res.files);
+          else setDriveError(res.error ?? 'Could not list Google Drive files.');
         });
       }
     });
@@ -188,13 +238,14 @@ export function NotesPdfView({
     if (!selectedNote) return;
     setSelectedNoteId(selectedNote.id);
     setConfirmDelete(false);
+    noteDirtyRef.current = false;
     let active = true;
     void Promise.all([
       getNoteById(selectedNote.id),
       getDraft(`note:${selectedNote.id}:title`),
       getDraft(`note:${selectedNote.id}:body`),
     ]).then(([fullNote, tDraft, bDraft]) => {
-      if (!active) return;
+      if (!active || noteDirtyRef.current) return;
       const base = fullNote ?? selectedNote;
       const noteTime = new Date(base.updatedAt).getTime();
       const useTitleDraft =
@@ -212,6 +263,7 @@ export function NotesPdfView({
   }, [selectedNote?.id]);
 
   const scheduleAutoSave = (note: Note, nextTitle: string, nextFolder: string, nextBody: string) => {
+    noteDirtyRef.current = true;
     setSaveState('saving');
     const commit = () => {
       onSaveNote(note, {
@@ -247,10 +299,12 @@ export function NotesPdfView({
     });
   }, [markdownNotes, search, folderFilter]);
 
-  const handleSelectNote = (id: string) => {
+  const handleSelectNote = (id: string, mode: 'push' | 'replace' = 'push') => {
     if (id === selectedNote?.id) return;
     flushPendingSave();
     setSelectedNoteId(id);
+    prevInitialNoteIdRef.current = id;
+    onSelectNote?.(id, mode);
   };
 
   const handleLocalPdfSelect = (file: File | undefined) => {
@@ -294,6 +348,7 @@ export function NotesPdfView({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search notes..."
+                aria-label="Search notes"
                 className="bg-transparent w-full"
                 style={{ color: 'var(--t-ink-1)' }}
               />
@@ -306,7 +361,11 @@ export function NotesPdfView({
                   'Untitled note',
                   folderFilter === 'All' ? 'General' : folderFilter
                 );
-                if (typeof createdId === 'string') setSelectedNoteId(createdId);
+                if (typeof createdId === 'string') {
+                  setSelectedNoteId(createdId);
+                  prevInitialNoteIdRef.current = createdId;
+                  onSelectNote?.(createdId, 'push');
+                }
               }}
               className="h-7 w-7 rounded-[6px] flex items-center justify-center cursor-pointer"
               style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
@@ -403,7 +462,11 @@ export function NotesPdfView({
                 onClick={async () => {
                   flushPendingSave();
                   const createdId = await onCreateNote('Untitled note', 'General');
-                  if (typeof createdId === 'string') setSelectedNoteId(createdId);
+                  if (typeof createdId === 'string') {
+                    setSelectedNoteId(createdId);
+                    prevInitialNoteIdRef.current = createdId;
+                    onSelectNote?.(createdId, 'push');
+                  }
                 }}
                 className="h-7 w-7 rounded-[6px] flex items-center justify-center cursor-pointer"
                 style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
@@ -455,8 +518,12 @@ export function NotesPdfView({
                     type="button"
                     onClick={() => {
                       flushPendingSave();
+                      const fallback = markdownNotes.find((n) => n.id !== selectedNote.id)?.id ?? null;
                       onDeleteNote(selectedNote);
                       setConfirmDelete(false);
+                      prevInitialNoteIdRef.current = fallback;
+                      setSelectedNoteId(fallback ?? '');
+                      onSelectNote?.(fallback, 'replace');
                     }}
                     className="h-7 px-2.5 rounded-[6px] text-xs font-medium cursor-pointer"
                     style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
@@ -528,13 +595,24 @@ export function NotesPdfView({
               />
             )}
           </article>
+        ) : !notesLoaded && initialNoteId ? (
+          <div className="flex-1 min-w-0 flex items-center justify-center p-6 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+            Loading note...
+          </div>
         ) : (
           <div className="flex-1 min-w-0 flex flex-col items-center justify-center p-6 text-center space-y-3">
             <FileText size={22} strokeWidth={1.5} style={{ color: 'var(--t-ink-3)' }} />
             <div className="text-sm font-medium">No note selected</div>
             <button
               type="button"
-              onClick={() => void onCreateNote('Untitled note', 'General')}
+              onClick={async () => {
+                const createdId = await onCreateNote('Untitled note', 'General');
+                if (typeof createdId === 'string') {
+                  setSelectedNoteId(createdId);
+                  prevInitialNoteIdRef.current = createdId;
+                  onSelectNote?.(createdId, 'push');
+                }
+              }}
               className="h-8 px-3.5 rounded-[7px] text-xs font-medium cursor-pointer"
               style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
             >
@@ -547,7 +625,7 @@ export function NotesPdfView({
       {/* Optional Slide-Over PDF Viewer Pane */}
       {pdfPaneOpen && (
         <aside
-          className="fixed inset-0 z-[1050] sm:static sm:z-auto w-full sm:w-[360px] xl:w-[440px] shrink-0 flex flex-col h-full p-4 space-y-3"
+          className="fixed inset-0 z-[1050] sm:static sm:z-auto w-full sm:w-[360px] xl:w-[440px] shrink-0 flex flex-col h-[100dvh] sm:h-full p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:pb-4 space-y-3"
           style={{
             backgroundColor: 'var(--t-sidebar)',
             borderLeft: '1px solid var(--t-line)',
@@ -574,7 +652,18 @@ export function NotesPdfView({
               {activeDriveFile && (
                 <button
                   type="button"
-                  onClick={() => setFullViewerFile(activeDriveFile)}
+                  onClick={() => {
+                    setFullViewerFile(activeDriveFile);
+                    onFileChange?.(
+                      {
+                        id: activeDriveFile.id,
+                        name: activeDriveFile.name,
+                        mimeType: activeDriveFile.mimeType,
+                        folderPath: activeDriveFile.folderPath,
+                      },
+                      'push'
+                    );
+                  }}
                   className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover cursor-pointer"
                   style={{ color: 'var(--t-accent)' }}
                   title="Expand, annotate, or view history"
@@ -637,7 +726,11 @@ export function NotesPdfView({
                           if (pdfBlobUrl && pdfBlobUrl.startsWith('blob:')) {
                             URL.revokeObjectURL(pdfBlobUrl);
                           }
-                          setPdfBlobUrl(getDriveFileContentUrl(f.id));
+                          setPdfBlobUrl(
+                            f.modifiedTime
+                              ? `${getDriveFileContentUrl(f.id)}?v=${encodeURIComponent(f.modifiedTime)}`
+                              : getDriveFileContentUrl(f.id)
+                          );
                           setPdfFilename(f.name);
                           setActiveDriveFile({
                             id: f.id,
@@ -667,12 +760,49 @@ export function NotesPdfView({
           )}
 
           {pdfBlobUrl ? (
-            <iframe
-              src={pdfBlobUrl}
-              title={pdfFilename}
-              className="flex-1 w-full rounded-[8px]"
-              style={{ border: '1px solid var(--t-line)', backgroundColor: '#ffffff' }}
-            />
+            <div
+              className="flex-1 min-h-0 w-full rounded-[8px] overflow-hidden"
+              style={{ border: '1px solid var(--t-line)', backgroundColor: 'var(--t-bg)' }}
+            >
+              <Suspense
+                fallback={
+                  <div
+                    className="h-full flex items-center justify-center text-xs font-mono-num"
+                    style={{ color: 'var(--t-ink-3)' }}
+                  >
+                    Loading PDF reader...
+                  </div>
+                }
+              >
+                <PdfReader
+                  src={pdfBlobUrl}
+                  title={pdfFilename || 'PDF document'}
+                  downloadUrl={
+                    activeDriveFile
+                      ? `${getDriveFileContentUrl(activeDriveFile.id)}?download=1&name=${encodeURIComponent(activeDriveFile.name)}`
+                      : pdfBlobUrl
+                  }
+                  webViewLink={activeDriveFile?.webViewLink}
+                  onFallbackDrivePreview={
+                    activeDriveFile
+                      ? () => {
+                          setFullViewerFile(activeDriveFile);
+                          onFileChange?.(
+                            {
+                              id: activeDriveFile.id,
+                              name: activeDriveFile.name,
+                              mimeType: activeDriveFile.mimeType,
+                              folderPath: activeDriveFile.folderPath,
+                            },
+                            'push'
+                          );
+                        }
+                      : undefined
+                  }
+                  onError={(msg) => setDriveError(msg)}
+                />
+              </Suspense>
+            </div>
           ) : (
             <label
               className="flex-1 rounded-[8px] flex flex-col items-center justify-center p-8 text-center gap-2.5 cursor-pointer row-hover"
@@ -682,7 +812,7 @@ export function NotesPdfView({
               <div className="text-xs font-medium" style={{ color: 'var(--t-ink-2)' }}>
                 Drop or select a PDF to read beside your note
               </div>
-              <div className="text-[11px]">Opens directly in your browser&apos;s native PDF viewer.</div>
+              <div className="text-[11px]">Streams smoothly on desktop and mobile.</div>
               <input
                 type="file"
                 accept="application/pdf,.pdf"
@@ -696,7 +826,14 @@ export function NotesPdfView({
 
       {fullViewerFile && (
         <Suspense fallback={null}>
-          <UniversalFileViewer file={fullViewerFile} onClose={() => setFullViewerFile(null)} />
+          <UniversalFileViewer
+            file={fullViewerFile}
+            onNotify={onNotify}
+            onClose={() => {
+              setFullViewerFile(null);
+              onFileChange?.(null, 'replace');
+            }}
+          />
         </Suspense>
       )}
     </div>

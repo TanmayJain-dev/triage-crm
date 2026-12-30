@@ -1,13 +1,14 @@
-/* Triage PWA Service Worker (v4)
+/* Triage PWA Service Worker (v5)
  * - Cache-first for immutable hashed /assets/* (never returns text/html for JS/CSS/fonts)
- * - Network-first with 5s lie-fi timeout for HTML navigations
+ * - Network-first with 5s lie-fi timeout for HTML navigations (preserving deep SPA routes & query params)
+ * - Complete bypass for /api/* and Range (206 Partial Content) requests (Drive PDF streaming safety)
  * - Controlled update via postMessage({ type: 'SKIP_WAITING' }) — no jarring mid-session reload
  * - Intercepts POST /share-target inside event.waitUntil(), persists into
  *   IndexedDB `share_queue` with `durability: 'strict'` BEFORE redirecting 303.
  * - Never wipes local outbox on update.
  */
 
-const SHELL_CACHE = 'triage-shell-v4';
+const SHELL_CACHE = 'triage-shell-v5';
 const SHARE_DB_NAME = 'triage_share_queue';
 const SHARE_STORE = 'share_queue';
 const SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.svg', '/icon-512.svg'];
@@ -129,29 +130,41 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache /api/* or cross-origin requests
+  // Never intercept /api/*, cross-origin, non-GET, or Range (206 Drive PDF stream) requests
   if (
     url.origin !== self.location.origin ||
+    url.pathname === '/api' ||
     url.pathname.startsWith('/api/') ||
-    event.request.method !== 'GET'
+    event.request.method !== 'GET' ||
+    event.request.headers.has('range') ||
+    (event.request.cache === 'only-if-cached' && event.request.mode !== 'same-origin')
   ) {
     return;
   }
 
-  // Network-first with 5s timeout for HTML navigations
+  // Network-first with 5s timeout for HTML navigations (preserves deep SPA paths & query params)
   if (event.request.mode === 'navigate') {
     event.respondWith(
       fetchWithTimeout(event.request, NAV_TIMEOUT_MS)
         .then((res) => {
-          if (res.ok) {
+          const contentType = (res.headers.get('content-type') || '').toLowerCase();
+          if (res.ok && contentType.includes('text/html')) {
             const copy = res.clone();
             event.waitUntil(
               caches.open(SHELL_CACHE).then((cache) => cache.put('/index.html', copy))
             );
           }
+          if (res.status === 404) {
+            return caches.match('/index.html').then((r) => r || caches.match('/') || res);
+          }
           return res;
         })
-        .catch(() => caches.match('/index.html').then((r) => r || caches.match('/')))
+        .catch(() =>
+          caches
+            .match('/index.html')
+            .then((r) => r || caches.match('/'))
+            .then((r) => r || new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } }))
+        )
     );
     return;
   }
@@ -161,16 +174,21 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.match(event.request).then((cached) => {
         if (cached) return cached;
-        return fetch(event.request).then((res) => {
-          const contentType = (res.headers.get('content-type') || '').toLowerCase();
-          if (res.ok && !contentType.includes('text/html')) {
-            const copy = res.clone();
-            event.waitUntil(
-              caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy))
-            );
-          }
-          return res;
-        });
+        return fetch(event.request)
+          .then((res) => {
+            const contentType = (res.headers.get('content-type') || '').toLowerCase();
+            if (contentType.includes('text/html')) {
+              return new Response('', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+            }
+            if (res.ok) {
+              const copy = res.clone();
+              event.waitUntil(
+                caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy))
+              );
+            }
+            return res;
+          })
+          .catch(() => new Response('', { status: 503, headers: { 'Content-Type': 'text/plain' } }));
       })
     );
     return;

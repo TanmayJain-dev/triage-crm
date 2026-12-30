@@ -173,6 +173,7 @@ export function Sidebar({
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => {
                   onChangeView(item.id);
                   onCloseMobileDrawer();

@@ -20,15 +20,18 @@ import {
 } from 'lucide-react';
 import { formatRelativeTime, isCanvasNote, safeExternalUrl } from '@triage/shared';
 import type { Item, Note, Project } from '@triage/shared';
+import type { ProjectDrawerTab, ProjectsRouteParams, ProjectsTab } from '../lib/router.ts';
 import { Select } from './Select.tsx';
 
-type ProjectsTab = 'directory' | 'analytics';
-type DrawerTab = 'overview' | 'notes' | 'tasks' | 'preview';
+type DrawerTab = ProjectDrawerTab;
 
 interface ProjectsViewProps {
   projects: Project[];
   items: Item[];
   notes: Note[];
+  routeParams?: ProjectsRouteParams;
+  projectsLoaded?: boolean;
+  onRouteChange?: (next: ProjectsRouteParams, mode?: 'push' | 'replace') => void;
   onCreateProject: (input: {
     name: string;
     domain: Project['domain'];
@@ -88,6 +91,9 @@ export function ProjectsView({
   projects,
   items,
   notes,
+  routeParams,
+  projectsLoaded = true,
+  onRouteChange,
   onCreateProject,
   onUpdateProject,
   onDeleteProject,
@@ -99,21 +105,74 @@ export function ProjectsView({
   onOpenItem,
 }: ProjectsViewProps) {
   const prefersReducedMotion = useReducedMotion();
-  const [tab, setTab] = useState<ProjectsTab>('directory');
-  const [domainFilter, setDomainFilter] = useState<'all' | Project['domain']>('all');
+  const [localTab, setLocalTab] = useState<ProjectsTab>('directory');
+  const [localDomainFilter, setLocalDomainFilter] = useState<'all' | Project['domain']>('all');
   const [layout, setLayout] = useState<'table' | 'grid'>('table');
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Project | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
 
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [drawerTab, setDrawerTab] = useState<DrawerTab>('overview');
+  const [localSelectedProjectId, setLocalSelectedProjectId] = useState<string | null>(null);
+  const [localDrawerTab, setLocalDrawerTab] = useState<DrawerTab>('overview');
   const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop');
   const [previewKey, setPreviewKey] = useState(0);
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newNoteTitle, setNewNoteTitle] = useState('');
   const [drawerConfirmDelete, setDrawerConfirmDelete] = useState(false);
+
+  const controlled = Boolean(routeParams && onRouteChange);
+  const tab: ProjectsTab = controlled ? routeParams!.ptab : localTab;
+  const domainFilter: 'all' | Project['domain'] = controlled ? routeParams!.domain : localDomainFilter;
+  const selectedProjectId: string | null = controlled ? routeParams!.projectId : localSelectedProjectId;
+  const drawerTab: DrawerTab = controlled ? routeParams!.dtab : localDrawerTab;
+
+  const setTab = (nextTab: ProjectsTab) => {
+    if (controlled) {
+      onRouteChange!(
+        {
+          ...routeParams!,
+          ptab: nextTab,
+          projectId: nextTab === 'analytics' ? null : routeParams!.projectId,
+          dtab: nextTab === 'analytics' ? 'overview' : routeParams!.dtab,
+        },
+        'replace'
+      );
+    } else {
+      setLocalTab(nextTab);
+    }
+  };
+
+  const setDomainFilter = (nextDomain: 'all' | Project['domain']) => {
+    if (controlled) {
+      onRouteChange!({ ...routeParams!, domain: nextDomain }, 'replace');
+    } else {
+      setLocalDomainFilter(nextDomain);
+    }
+  };
+
+  const setSelectedProjectId = (nextId: string | null, mode: 'push' | 'replace' = 'push') => {
+    if (controlled) {
+      onRouteChange!(
+        {
+          ...routeParams!,
+          projectId: nextId,
+          dtab: nextId ? routeParams!.dtab : 'overview',
+        },
+        mode
+      );
+    } else {
+      setLocalSelectedProjectId(nextId);
+    }
+  };
+
+  const setDrawerTab = (nextDrawerTab: DrawerTab) => {
+    if (controlled) {
+      onRouteChange!({ ...routeParams!, dtab: nextDrawerTab }, 'replace');
+    } else {
+      setLocalDrawerTab(nextDrawerTab);
+    }
+  };
 
   const [name, setName] = useState('');
   const [domain, setDomain] = useState<Project['domain']>('engineering');
@@ -122,8 +181,10 @@ export function ProjectsView({
   const [status, setStatus] = useState<Project['status']>('active');
 
   const selectedProject = useMemo(
-    () => projects.find((p) => !p.deletedAt && p.id === selectedProjectId) ?? null,
-    [projects, selectedProjectId]
+    () => (projectsLoaded || projects.length > 0
+      ? projects.find((p) => !p.deletedAt && p.id === selectedProjectId) ?? null
+      : null),
+    [projects, projectsLoaded, selectedProjectId]
   );
 
   useEffect(() => {
@@ -207,8 +268,15 @@ export function ProjectsView({
   };
 
   const openProjectDrawer = (p: Project, initialTab: DrawerTab = 'overview') => {
-    setSelectedProjectId(p.id);
-    setDrawerTab(initialTab);
+    if (controlled) {
+      onRouteChange!(
+        { ...routeParams!, ptab: 'directory', projectId: p.id, dtab: initialTab },
+        'push'
+      );
+    } else {
+      setLocalSelectedProjectId(p.id);
+      setLocalDrawerTab(initialTab);
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -652,7 +720,7 @@ export function ProjectsView({
                             onClick={() => {
                               onDeleteProject(project);
                               setConfirmDeleteId(null);
-                              if (selectedProjectId === project.id) setSelectedProjectId(null);
+                              if (selectedProjectId === project.id) setSelectedProjectId(null, 'replace');
                             }}
                             className="px-1.5 py-0.5 rounded text-[11px] font-medium cursor-pointer"
                             style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
@@ -665,7 +733,7 @@ export function ProjectsView({
                               type="button"
                               onClick={() => openEditForm(project)}
                               style={{ color: 'var(--t-ink-3)' }}
-                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                              className="sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer"
                               title="Edit project"
                               aria-label={`Edit ${project.name}`}
                             >
@@ -675,7 +743,7 @@ export function ProjectsView({
                               type="button"
                               onClick={() => setConfirmDeleteId(project.id)}
                               style={{ color: 'var(--t-ink-3)' }}
-                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                              className="sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer"
                               title="Delete project"
                               aria-label={`Delete ${project.name}`}
                             >
@@ -733,7 +801,7 @@ export function ProjectsView({
                             onClick={() => {
                               onDeleteProject(project);
                               setConfirmDeleteId(null);
-                              if (selectedProjectId === project.id) setSelectedProjectId(null);
+                              if (selectedProjectId === project.id) setSelectedProjectId(null, 'replace');
                             }}
                             className="px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer"
                             style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
@@ -1012,7 +1080,7 @@ export function ProjectsView({
                           type="button"
                           onClick={() => {
                             onDeleteProject(selectedProject);
-                            setSelectedProjectId(null);
+                            setSelectedProjectId(null, 'replace');
                           }}
                           className="h-8 px-3 rounded-[7px] font-medium ml-auto cursor-pointer"
                           style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
@@ -1042,7 +1110,7 @@ export function ProjectsView({
                         const title = newNoteTitle.trim() || `${selectedProject.name} notes`;
                         const id = await onCreateNoteForProject(selectedProject, title);
                         setNewNoteTitle('');
-                        setSelectedProjectId(null);
+                        if (!controlled) setLocalSelectedProjectId(null);
                         onOpenNote(id);
                       }}
                       className="flex items-center gap-2"
@@ -1080,7 +1148,7 @@ export function ProjectsView({
                             key={note.id}
                             type="button"
                             onClick={() => {
-                              setSelectedProjectId(null);
+                              if (!controlled) setLocalSelectedProjectId(null);
                               onOpenNote(note.id);
                             }}
                             className="w-full px-2 py-2.5 flex items-center justify-between gap-3 text-left row-hover cursor-pointer"
@@ -1148,7 +1216,7 @@ export function ProjectsView({
                             <div
                               key={item.id}
                               onClick={() => {
-                                setSelectedProjectId(null);
+                                if (!controlled) setLocalSelectedProjectId(null);
                                 onOpenItem(item.id);
                               }}
                               role="button"
@@ -1156,7 +1224,7 @@ export function ProjectsView({
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault();
-                                  setSelectedProjectId(null);
+                                  if (!controlled) setLocalSelectedProjectId(null);
                                   onOpenItem(item.id);
                                 }
                               }}

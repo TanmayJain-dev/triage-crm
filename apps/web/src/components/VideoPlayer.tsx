@@ -180,7 +180,7 @@ export function VideoPlayer({
     return (
       <div
         className="w-full h-full flex flex-col items-center justify-center p-6 text-center gap-4"
-        style={{ backgroundColor: '#0b0a09', color: 'var(--t-ink-1)' }}
+        style={{ backgroundColor: 'var(--t-bg)', color: 'var(--t-ink-1)' }}
       >
         <div className="space-y-1.5 max-w-md">
           <div className="text-sm font-medium">Couldn&apos;t play this media natively</div>
@@ -194,7 +194,7 @@ export function VideoPlayer({
               type="button"
               onClick={onFallbackDrivePreview}
               className="h-8 px-3.5 rounded-[7px] text-xs font-medium cursor-pointer"
-              style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+              style={{ backgroundColor: 'var(--t-accent)', color: 'var(--t-accent-fg)' }}
             >
               Use Drive preview
             </button>

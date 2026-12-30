@@ -109,6 +109,9 @@ export function SettingsDrawer({
             exit={prefersReducedMotion ? { opacity: 0 } : { x: 28 }}
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Settings"
             className="w-full max-w-[380px] h-full p-6 flex flex-col justify-between overflow-y-auto subtle-scroll"
             style={{
               backgroundColor: 'var(--t-elevated)',
@@ -393,8 +396,12 @@ export function SettingsDrawer({
                 <button
                   type="button"
                   onClick={async () => {
-                    await onImportStarterRepos();
-                    setStatusMsg('Starter repositories imported.');
+                    try {
+                      await onImportStarterRepos();
+                      setStatusMsg('Starter repositories imported.');
+                    } catch {
+                      setStatusMsg('Could not import starter repositories.');
+                    }
                   }}
                   className="w-full h-8 px-3 rounded-[7px] flex items-center gap-2 row-hover cursor-pointer"
                   style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)' }}
@@ -407,8 +414,12 @@ export function SettingsDrawer({
                   <button
                     type="button"
                     onClick={async () => {
-                      await onClearSampleData();
-                      setStatusMsg('Sample data cleared.');
+                      try {
+                        await onClearSampleData();
+                        setStatusMsg('Sample data cleared.');
+                      } catch {
+                        setStatusMsg('Could not clear sample data.');
+                      }
                     }}
                     className="w-full h-8 px-3 rounded-[7px] flex items-center gap-2 row-hover cursor-pointer"
                     style={{ color: 'var(--t-danger)' }}

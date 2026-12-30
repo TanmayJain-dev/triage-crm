@@ -65,10 +65,18 @@ import type {
 import type { ViewableDriveFile } from './UniversalFileViewer.tsx';
 import { ResultsAnalytics } from './ResultsAnalytics.tsx';
 import { TRIAGE_EASE, VIEW_TRANSITION } from '../lib/motion.ts';
+import type { AcademicsRouteParams, RouteFileRef } from '../lib/router.ts';
 
 const UniversalFileViewer = lazy(() => import('./UniversalFileViewer.tsx'));
 
 interface AcademicsViewProps {
+  routeParams?: AcademicsRouteParams;
+  initialFile?: RouteFileRef | null;
+  onRouteChange?: (
+    nextParams: AcademicsRouteParams,
+    nextFile?: RouteFileRef | null,
+    mode?: 'push' | 'replace'
+  ) => void;
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error' | 'warn') => void;
 }
 
@@ -79,6 +87,62 @@ type RouteState =
   | { kind: 'folder'; path: string; title: string; parent: { kind: 'root' } | { kind: 'subject'; semesterId: string; subject: string } }
   | { kind: 'attendance' }
   | { kind: 'results' };
+
+function routeParamsToState(params: AcademicsRouteParams | undefined): RouteState {
+  if (!params) return { kind: 'root' };
+  if (params.tab === 'results') return { kind: 'results' };
+  if (params.tab === 'attendance') return { kind: 'attendance' };
+  if (params.folder) {
+    const cleanPath = params.folder.replace(/\/+$/, '');
+    const title = cleanPath.split('/').filter(Boolean).pop() ?? 'Folder';
+    if (params.sem && params.subj) {
+      return {
+        kind: 'folder',
+        path: cleanPath,
+        title,
+        parent: { kind: 'subject', semesterId: params.sem, subject: params.subj },
+      };
+    }
+    return {
+      kind: 'folder',
+      path: cleanPath,
+      title,
+      parent: { kind: 'root' },
+    };
+  }
+  if (params.sem && params.subj) {
+    return { kind: 'subject', semesterId: params.sem, subject: params.subj };
+  }
+  if (params.sem) {
+    return { kind: 'semester', semesterId: params.sem };
+  }
+  return { kind: 'root' };
+}
+
+function stateToRouteParams(next: RouteState, q: string | null): AcademicsRouteParams {
+  const cleanQ = q && q.trim() ? q.trim() : null;
+  switch (next.kind) {
+    case 'results':
+      return { tab: 'results', sem: null, subj: null, folder: null, q: cleanQ };
+    case 'attendance':
+      return { tab: 'attendance', sem: null, subj: null, folder: null, q: cleanQ };
+    case 'semester':
+      return { tab: 'folders', sem: next.semesterId, subj: null, folder: null, q: cleanQ };
+    case 'subject':
+      return { tab: 'folders', sem: next.semesterId, subj: next.subject, folder: null, q: cleanQ };
+    case 'folder':
+      return {
+        tab: 'folders',
+        sem: next.parent.kind === 'subject' ? next.parent.semesterId : null,
+        subj: next.parent.kind === 'subject' ? next.parent.subject : null,
+        folder: next.path,
+        q: cleanQ,
+      };
+    case 'root':
+    default:
+      return { tab: 'folders', sem: null, subj: null, folder: null, q: cleanQ };
+  }
+}
 
 const FALLBACK_CONFIG: AcademicsConfig = {
   rootFolder: 'Triage/Academics',
@@ -181,7 +245,7 @@ function HighlightedSnippet({ text }: { text: string }) {
           <mark
             key={i}
             className="rounded-[3px] px-0.5 font-medium"
-            style={{ backgroundColor: 'rgba(200,169,110,0.22)', color: 'var(--t-ink-1)' }}
+            style={{ backgroundColor: 'color-mix(in srgb, var(--t-accent) 22%, transparent)', color: 'var(--t-ink-1)' }}
           >
             {p.value}
           </mark>
@@ -193,17 +257,29 @@ function HighlightedSnippet({ text }: { text: string }) {
   );
 }
 
-export function AcademicsView({ onNotify }: AcademicsViewProps) {
+export function AcademicsView({
+  routeParams,
+  initialFile,
+  onRouteChange,
+  onNotify,
+}: AcademicsViewProps) {
   const [config, setConfig] = useState<AcademicsConfig>(FALLBACK_CONFIG);
-  const [route, setRoute] = useState<RouteState>({ kind: 'root' });
+  const [configLoaded, setConfigLoaded] = useState(false);
+  const [localRoute, setLocalRoute] = useState<RouteState>({ kind: 'root' });
+  const controlled = Boolean(routeParams && onRouteChange);
+  const route = useMemo(
+    () => (controlled ? routeParamsToState(routeParams) : localRoute),
+    [controlled, routeParams, localRoute]
+  );
   const [driveConnected, setDriveConnected] = useState<boolean | null>(null);
   const [portalStatus, setPortalStatus] = useState<PortalStatus | null>(null);
   const [indexStats, setIndexStats] = useState<{ totalIndexed: number; ocrIndexed: number; geminiConfigured: boolean } | null>(null);
 
   // RAG search
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(() => routeParams?.q ?? '');
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<RagSearchResult[] | null>(null);
+  const initialQueryRef = useRef<string>(routeParams?.q ?? '');
 
   // Active folder state
   const [folderId, setFolderId] = useState<string | null>(null);
@@ -217,7 +293,93 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
   const uploadInputRef = useRef<HTMLInputElement>(null);
 
   // Viewer
-  const [activeFile, setActiveFile] = useState<ViewableDriveFile | null>(null);
+  const [activeFile, setActiveFile] = useState<ViewableDriveFile | null>(() =>
+    initialFile
+      ? {
+          id: initialFile.id,
+          name: initialFile.name,
+          mimeType: initialFile.mimeType,
+          folderPath: initialFile.folderPath,
+        }
+      : null
+  );
+
+  const setRoute = useCallback(
+    (next: RouteState, mode: 'push' | 'replace' = 'push') => {
+      if (controlled) {
+        const nextQ = searchResults !== null ? searchQuery.trim() || null : routeParams?.q ?? null;
+        onRouteChange!(stateToRouteParams(next, nextQ), null, mode);
+      } else {
+        setLocalRoute(next);
+      }
+    },
+    [controlled, onRouteChange, routeParams?.q, searchQuery, searchResults]
+  );
+
+  const openViewerFile = useCallback(
+    (file: ViewableDriveFile) => {
+      setActiveFile(file);
+      if (controlled) {
+        onRouteChange!(
+          routeParams!,
+          {
+            id: file.id,
+            name: file.name,
+            mimeType: file.mimeType,
+            folderPath: file.folderPath,
+          },
+          'push'
+        );
+      }
+    },
+    [controlled, onRouteChange, routeParams]
+  );
+
+  const closeViewerFile = useCallback(() => {
+    setActiveFile(null);
+    if (controlled) {
+      onRouteChange!(routeParams!, null, 'replace');
+    }
+  }, [controlled, onRouteChange, routeParams]);
+
+  // Keep viewer synced with Browser Back/Forward on ?file=
+  useEffect(() => {
+    if (!controlled) return;
+    if (!initialFile) {
+      setActiveFile((prev) => (prev ? null : prev));
+      return;
+    }
+    setActiveFile((prev) =>
+      prev && prev.id === initialFile.id
+        ? prev
+        : {
+            id: initialFile.id,
+            name: initialFile.name,
+            mimeType: initialFile.mimeType,
+            folderPath: initialFile.folderPath,
+          }
+    );
+  }, [controlled, initialFile?.id, initialFile?.name, initialFile?.mimeType, initialFile?.folderPath]);
+
+  // Enrich cold-loaded ?file= metadata once Drive folder listing returns
+  useEffect(() => {
+    if (!activeFile || folderFiles.length === 0) return;
+    if (activeFile.sizeBytes !== undefined && activeFile.modifiedTime !== undefined) return;
+    const match = folderFiles.find((f) => f.id === activeFile.id);
+    if (!match) return;
+    setActiveFile((prev) =>
+      prev && prev.id === match.id
+        ? {
+            ...prev,
+            name: match.name,
+            mimeType: match.mimeType,
+            sizeBytes: Number(match.size ?? 0),
+            modifiedTime: match.modifiedTime,
+            webViewLink: match.webViewLink,
+          }
+        : prev
+    );
+  }, [activeFile, folderFiles]);
 
   // Add / rename / delete semester, subject, category, and file inline state
   const [addingSemester, setAddingSemester] = useState(false);
@@ -290,9 +452,30 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
       if (portals?.edumarshal.configured) {
         void fetchAttendance(false).then((r) => {
           if (r.ok && r.data) setAttendance(r.data);
+          else if (!r.ok && r.error !== 'EDUMARSHAL_NOT_CONFIGURED') {
+            setAttError('Could not load EduMarshal attendance right now. Open Attendance and tap Refresh to retry.');
+          }
         });
       }
+    }).finally(() => {
+      setConfigLoaded(true);
     });
+  }, []);
+
+  // Auto-run RAG search if cold-loaded with ?q=...
+  useEffect(() => {
+    const q = initialQueryRef.current.trim();
+    if (!q) return;
+    let active = true;
+    setSearching(true);
+    void searchAcademicsRag(q).then((found) => {
+      if (!active) return;
+      setSearchResults(found);
+      setSearching(false);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Load Drive folder whenever route enters a folder
@@ -324,11 +507,12 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     setFolderFiles(listed.files.filter((f) => f.mimeType !== 'application/vnd.google-apps.folder'));
   }, []);
 
+  const activeFolderPath = route.kind === 'folder' ? route.path : null;
   useEffect(() => {
-    if (route.kind === 'folder') {
-      void loadFolder(route.path);
+    if (activeFolderPath) {
+      void loadFolder(activeFolderPath);
     }
-  }, [route, loadFolder]);
+  }, [activeFolderPath, loadFolder]);
 
   // RAG search handler
   const runSearch = async (e?: React.FormEvent) => {
@@ -336,7 +520,13 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     const q = searchQuery.trim();
     if (!q) {
       setSearchResults(null);
+      if (controlled) {
+        onRouteChange!({ ...routeParams!, q: null }, undefined, 'replace');
+      }
       return;
+    }
+    if (controlled) {
+      onRouteChange!({ ...routeParams!, q }, undefined, 'replace');
     }
     setSearching(true);
     const found = await searchAcademicsRag(q);
@@ -435,7 +625,8 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     setConfig(next);
     setNewSemLabel('');
     setAddingSemester(false);
-    await saveAcademicsConfig(next);
+    const saved = await saveAcademicsConfig(next);
+    if (!saved) onNotify?.('Added locally, but could not save semester config to server.', 'warn');
   };
 
   const handleAddSubject = async (semester: SemesterConfig) => {
@@ -454,7 +645,8 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     setConfig(next);
     setNewSubjectName('');
     setAddingSubject(false);
-    await saveAcademicsConfig(next);
+    const saved = await saveAcademicsConfig(next);
+    if (!saved) onNotify?.('Added locally, but could not save subject config to server.', 'warn');
   };
 
   const handleRenameSemester = async (sem: SemesterConfig) => {
@@ -463,8 +655,10 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     if (!nextLabel) return;
     const oldFolder = `${config.rootFolder}/${sem.label.replace('Semester ', 'Sem ')}`;
     const newFolderName = nextLabel.replace('Semester ', 'Sem ');
+    let driveRenameOk = true;
     if (nextLabel !== sem.label && driveConnected) {
-      await renameDriveFolder(oldFolder, newFolderName);
+      const r = await renameDriveFolder(oldFolder, newFolderName);
+      driveRenameOk = r.ok;
     }
     const next: AcademicsConfig = {
       ...config,
@@ -474,7 +668,16 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     };
     setConfig(next);
     setEditingSemId(null);
-    await saveAcademicsConfig(next);
+    const saved = await saveAcademicsConfig(next);
+    if (!saved || !driveRenameOk) {
+      onNotify?.(
+        !saved
+          ? 'Could not save renamed semester to server.'
+          : 'Renamed in Triage; Drive folder could not be renamed yet.',
+        'warn'
+      );
+      return;
+    }
     onNotify?.(`Renamed to ${nextLabel}.`, 'success');
   };
 
@@ -486,9 +689,20 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     };
     setConfig(next);
     setConfirmDeleteSemId(null);
-    await saveAcademicsConfig(next);
+    const saved = await saveAcademicsConfig(next);
+    let driveOk = true;
     if (driveConnected) {
-      await trashDriveFolder(folderPath);
+      const r = await trashDriveFolder(folderPath);
+      driveOk = r.ok;
+    }
+    if (!saved || !driveOk) {
+      onNotify?.(
+        !saved
+          ? 'Removed locally, but could not save semester removal to server.'
+          : 'Removed from Triage; Drive folder could not be trashed yet.',
+        'warn'
+      );
+      return;
     }
     onNotify?.(`Removed ${sem.label} (Drive folder moved to Trash if present).`, 'info');
   };
@@ -514,13 +728,21 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     };
     setConfig(next);
     setEditingSubject(null);
-    await saveAcademicsConfig(next);
+    const saved = await saveAcademicsConfig(next);
     if (driveConnected) {
       const r = await renameDriveFolder(oldPath, nextName);
-      if (!r.ok) {
-        onNotify?.('Renamed locally; Drive folder could not be renamed yet.', 'warn');
+      if (!r.ok || !saved) {
+        onNotify?.(
+          !saved
+            ? 'Could not save renamed subject to server.'
+            : 'Renamed locally; Drive folder could not be renamed yet.',
+          'warn'
+        );
         return;
       }
+    } else if (!saved) {
+      onNotify?.('Could not save renamed subject to server.', 'warn');
+      return;
     }
     onNotify?.(`Renamed to ${nextName}.`, 'success');
   };
@@ -535,9 +757,20 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     };
     setConfig(next);
     setConfirmDeleteSubject(null);
-    await saveAcademicsConfig(next);
+    const saved = await saveAcademicsConfig(next);
+    let driveOk = true;
     if (driveConnected) {
-      await trashDriveFolder(folderPath);
+      const r = await trashDriveFolder(folderPath);
+      driveOk = r.ok;
+    }
+    if (!saved || !driveOk) {
+      onNotify?.(
+        !saved
+          ? 'Removed locally, but could not save subject removal to server.'
+          : 'Removed from Triage; Drive folder could not be trashed yet.',
+        'warn'
+      );
+      return;
     }
     onNotify?.(`Removed ${subjName} (Drive folder moved to Trash if present).`, 'info');
   };
@@ -556,7 +789,11 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     setConfig(next);
     setNewCategoryName('');
     setAddingCategory(false);
-    await saveAcademicsConfig(next);
+    const saved = await saveAcademicsConfig(next);
+    if (!saved) {
+      onNotify?.('Added locally, but could not save folder category to server.', 'warn');
+      return;
+    }
     onNotify?.(`Added ${name} folder.`, 'success');
   };
 
@@ -577,9 +814,20 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     };
     setConfig(next);
     setEditingCategory(null);
-    await saveAcademicsConfig(next);
+    const saved = await saveAcademicsConfig(next);
+    let driveOk = true;
     if (driveConnected) {
-      await renameDriveFolder(oldPath, nextCat);
+      const r = await renameDriveFolder(oldPath, nextCat);
+      driveOk = r.ok;
+    }
+    if (!saved || !driveOk) {
+      onNotify?.(
+        !saved
+          ? 'Could not save renamed folder category to server.'
+          : 'Renamed in Triage; Drive folder could not be renamed yet.',
+        'warn'
+      );
+      return;
     }
     onNotify?.(`Renamed folder to ${nextCat}.`, 'success');
   };
@@ -592,9 +840,20 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     };
     setConfig(next);
     setConfirmDeleteCategory(null);
-    await saveAcademicsConfig(next);
+    const saved = await saveAcademicsConfig(next);
+    let driveOk = true;
     if (driveConnected) {
-      await trashDriveFolder(folderPath);
+      const r = await trashDriveFolder(folderPath);
+      driveOk = r.ok;
+    }
+    if (!saved || !driveOk) {
+      onNotify?.(
+        !saved
+          ? 'Removed locally, but could not save folder removal to server.'
+          : 'Removed from Triage; Drive folder could not be trashed yet.',
+        'warn'
+      );
+      return;
     }
     onNotify?.(`Removed ${cat} folder (Drive folder moved to Trash if present).`, 'info');
   };
@@ -802,9 +1061,15 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
-                if (!e.target.value.trim()) setSearchResults(null);
+                if (!e.target.value.trim()) {
+                  setSearchResults(null);
+                  if (controlled && routeParams?.q) {
+                    onRouteChange!({ ...routeParams, q: null }, undefined, 'replace');
+                  }
+                }
               }}
               placeholder="Search inside PDFs, notes, syllabus, PYQs, or course codes…"
+              aria-label="Search academics files"
               className="flex-1 min-w-0 bg-transparent text-[13.5px] outline-none"
               style={{ color: 'var(--t-ink-1)' }}
             />
@@ -814,6 +1079,9 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                 onClick={() => {
                   setSearchQuery('');
                   setSearchResults(null);
+                  if (controlled && routeParams?.q) {
+                    onRouteChange!({ ...routeParams, q: null }, undefined, 'replace');
+                  }
                 }}
                 className="p-1 rounded hover:opacity-80 cursor-pointer"
                 style={{ color: 'var(--t-ink-3)' }}
@@ -875,7 +1143,12 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
               </div>
               <button
                 type="button"
-                onClick={() => setSearchResults(null)}
+                onClick={() => {
+                  setSearchResults(null);
+                  if (controlled && routeParams?.q) {
+                    onRouteChange!({ ...routeParams, q: null }, undefined, 'replace');
+                  }
+                }}
                 className="text-xs cursor-pointer"
                 style={{ color: 'var(--t-ink-3)' }}
               >
@@ -895,7 +1168,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                       key={hit.fileId}
                       type="button"
                       onClick={() =>
-                        setActiveFile({
+                        openViewerFile({
                           id: hit.fileId,
                           name: hit.name,
                           mimeType: hit.mimeType,
@@ -1058,8 +1331,8 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                   onClick={() => void openResultsCaptchaModal('results')}
                   className="h-7 px-3 rounded-[7px] flex items-center gap-1.5 text-xs font-medium cursor-pointer"
                   style={{
-                    backgroundColor: 'rgba(200,169,110,0.12)',
-                    border: '1px solid rgba(200,169,110,0.35)',
+                    backgroundColor: 'color-mix(in srgb, var(--t-accent) 12%, transparent)',
+                    border: '1px solid color-mix(in srgb, var(--t-accent) 35%, transparent)',
                     color: 'var(--t-accent)',
                   }}
                 >
@@ -1087,6 +1360,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                             if (e.key === 'Escape') setEditingSemId(null);
                           }}
                           placeholder="Semester name"
+                          aria-label="Semester name"
                           className="h-8 px-2.5 rounded-[6px] text-xs bg-transparent outline-none"
                           style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
                         />
@@ -1098,6 +1372,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                             if (e.key === 'Escape') setEditingSemId(null);
                           }}
                           placeholder="Subtitle (e.g. Active · CSE)"
+                          aria-label="Semester subtitle"
                           className="h-8 px-2.5 rounded-[6px] text-xs bg-transparent outline-none"
                           style={{ border: '1px solid var(--t-line)', color: 'var(--t-ink-2)' }}
                         />
@@ -1106,7 +1381,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                             type="button"
                             onClick={() => void handleRenameSemester(sem)}
                             className="flex-1 h-7 rounded-[6px] text-xs font-medium cursor-pointer"
-                            style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+                            style={{ backgroundColor: 'var(--t-accent)', color: 'var(--t-accent-fg)' }}
                           >
                             Save
                           </button>
@@ -1128,7 +1403,9 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                       className="group relative text-left p-5 rounded-[12px] flex flex-col justify-between gap-6 row-hover transition-colors"
                       style={{
                         backgroundColor: 'var(--t-surface)',
-                        border: isActive ? '1px solid rgba(200,169,110,0.42)' : '1px solid var(--t-line)',
+                        border: isActive
+                          ? '1px solid color-mix(in srgb, var(--t-accent) 42%, transparent)'
+                          : '1px solid var(--t-line)',
                       }}
                     >
                       <button
@@ -1141,7 +1418,9 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                         <div
                           className="w-9 h-9 rounded-[8px] flex items-center justify-center"
                           style={{
-                            backgroundColor: isActive ? 'rgba(200,169,110,0.14)' : 'var(--t-bg)',
+                            backgroundColor: isActive
+                              ? 'color-mix(in srgb, var(--t-accent) 14%, transparent)'
+                              : 'var(--t-bg)',
                             color: isActive ? 'var(--t-accent)' : 'var(--t-ink-2)',
                           }}
                         >
@@ -1348,6 +1627,13 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
           </motion.div>
         )}
 
+        {(route.kind === 'semester' || route.kind === 'subject') && !activeSemester && !configLoaded && (
+          <div className="py-16 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--t-ink-3)' }}>
+            <Loader2 size={15} className="animate-spin" />
+            <span>Loading folder…</span>
+          </div>
+        )}
+
         {route.kind === 'semester' && activeSemester && (
           <motion.div
             key={`sem-${activeSemester.id}`}
@@ -1388,7 +1674,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                           type="button"
                           onClick={() => void handleRenameSubject(activeSemester, subj)}
                           className="flex-1 h-7 rounded-[6px] text-xs font-medium cursor-pointer"
-                          style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+                          style={{ backgroundColor: 'var(--t-accent)', color: 'var(--t-accent-fg)' }}
                         >
                           Save
                         </button>
@@ -1560,7 +1846,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                           type="button"
                           onClick={() => void handleRenameCategory(activeSemester, route.subject, cat)}
                           className="flex-1 h-7 rounded-[6px] text-xs font-medium cursor-pointer"
-                          style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+                          style={{ backgroundColor: 'var(--t-accent)', color: 'var(--t-accent-fg)' }}
                         >
                           Save
                         </button>
@@ -1772,7 +2058,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                     type="button"
                     onClick={startDriveConnect}
                     className="h-8 px-4 rounded-[7px] text-xs font-medium cursor-pointer"
-                    style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+                    style={{ backgroundColor: 'var(--t-accent)', color: 'var(--t-accent-fg)' }}
                   >
                     Connect Google Drive
                   </button>
@@ -1829,7 +2115,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                             type="button"
                             onClick={() => void handleRenameFile(f.id)}
                             className="h-7 px-2.5 rounded-[6px] text-[11px] font-medium cursor-pointer shrink-0"
-                            style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+                            style={{ backgroundColor: 'var(--t-accent)', color: 'var(--t-accent-fg)' }}
                           >
                             Save
                           </button>
@@ -1847,7 +2133,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                           <button
                             type="button"
                             onClick={() =>
-                              setActiveFile({
+                              openViewerFile({
                                 id: f.id,
                                 name: f.name,
                                 mimeType: f.mimeType,
@@ -1947,7 +2233,11 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
             {attError && (
               <div
                 className="px-4 py-2.5 rounded-[8px] text-xs"
-                style={{ backgroundColor: 'rgba(235,87,87,0.1)', color: 'var(--t-danger)', border: '1px solid rgba(235,87,87,0.3)' }}
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--t-danger) 10%, transparent)',
+                  color: 'var(--t-danger)',
+                  border: '1px solid color-mix(in srgb, var(--t-danger) 30%, transparent)',
+                }}
               >
                 {attError}
               </div>
@@ -2033,6 +2323,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                   value={emUser}
                   onChange={(e) => setEmUser(e.target.value)}
                   placeholder="Roll number / username"
+                  aria-label="EduMarshal roll number or username"
                   autoComplete="username"
                   className="h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
                   style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
@@ -2042,6 +2333,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                   value={emPass}
                   onChange={(e) => setEmPass(e.target.value)}
                   placeholder="EduMarshal password"
+                  aria-label="EduMarshal password"
                   autoComplete="current-password"
                   className="h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
                   style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
@@ -2050,7 +2342,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                   type="submit"
                   disabled={emSaving || !emUser.trim() || !emPass}
                   className="h-9 px-4 rounded-[7px] text-xs font-medium cursor-pointer disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+                  style={{ backgroundColor: 'var(--t-accent)', color: 'var(--t-accent-fg)' }}
                 >
                   {emSaving ? 'Saving…' : 'Save & sync'}
                 </button>
@@ -2106,6 +2398,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                   value={ewUser}
                   onChange={(e) => setEwUser(e.target.value)}
                   placeholder="Enrollment number"
+                  aria-label="ExamWeb enrollment number"
                   autoComplete="username"
                   className="h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
                   style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
@@ -2115,6 +2408,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                   value={ewPass}
                   onChange={(e) => setEwPass(e.target.value)}
                   placeholder="ExamWeb password"
+                  aria-label="ExamWeb password"
                   autoComplete="current-password"
                   className="h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
                   style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
@@ -2146,6 +2440,9 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
             onClick={() => setCaptchaOpen(false)}
           >
             <motion.form
+              role="dialog"
+              aria-modal="true"
+              aria-label={captchaMode === 'changePw' ? 'Change ExamWeb Password' : 'GGSIPU Results'}
               initial={{ opacity: 0, scale: 0.97, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.97, y: 6 }}
@@ -2188,6 +2485,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                     value={cpOldPass}
                     onChange={(e) => setCpOldPass(e.target.value)}
                     placeholder="Current ExamWeb password"
+                    aria-label="Current ExamWeb password"
                     autoComplete="current-password"
                     className="w-full h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
                     style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
@@ -2197,6 +2495,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                     value={cpNewPass}
                     onChange={(e) => setCpNewPass(e.target.value)}
                     placeholder="New password"
+                    aria-label="New ExamWeb password"
                     autoComplete="new-password"
                     className="w-full h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
                     style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
@@ -2206,6 +2505,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                     value={cpConfirmPass}
                     onChange={(e) => setCpConfirmPass(e.target.value)}
                     placeholder="Retype new password"
+                    aria-label="Retype new ExamWeb password"
                     autoComplete="new-password"
                     className="w-full h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
                     style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
@@ -2217,6 +2517,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                     value={ewUser}
                     onChange={(e) => setEwUser(e.target.value)}
                     placeholder={portalStatus?.examweb.username || 'Enrollment number'}
+                    aria-label="ExamWeb enrollment number"
                     autoComplete="username"
                     className="w-full h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
                     style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
@@ -2226,6 +2527,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                     value={ewPass}
                     onChange={(e) => setEwPass(e.target.value)}
                     placeholder="ExamWeb password"
+                    aria-label="ExamWeb password"
                     autoComplete="current-password"
                     className="w-full h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
                     style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
@@ -2275,6 +2577,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                 value={captchaInput}
                 onChange={(e) => setCaptchaInput(e.target.value)}
                 placeholder="Enter CAPTCHA characters"
+                aria-label="CAPTCHA characters"
                 className="w-full h-10 px-3 rounded-[7px] text-sm font-mono-num tracking-wider bg-transparent outline-none"
                 style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
               />
@@ -2298,7 +2601,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                   type="submit"
                   disabled={captchaSubmitting || !captchaInput.trim()}
                   className="h-8 px-4 rounded-[7px] text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+                  style={{ backgroundColor: 'var(--t-accent)', color: 'var(--t-accent-fg)' }}
                 >
                   {captchaSubmitting && <Loader2 size={12} className="animate-spin" />}
                   <span>{captchaMode === 'changePw' ? 'Update password' : 'Fetch results'}</span>
@@ -2314,7 +2617,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
         <Suspense fallback={null}>
           <UniversalFileViewer
             file={activeFile}
-            onClose={() => setActiveFile(null)}
+            onClose={closeViewerFile}
             onNotify={onNotify}
             onFileUpdated={() => {
               if (route.kind === 'folder') void loadFolder(route.path);

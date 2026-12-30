@@ -5,7 +5,6 @@ import {
   Check,
   Download,
   ExternalLink,
-  Eye,
   FileCode,
   FileSpreadsheet,
   FileText,
@@ -36,6 +35,7 @@ import type { DriveRevision } from '../lib/academics.ts';
 import { TRIAGE_EASE } from '../lib/motion.ts';
 
 const VideoPlayer = lazy(() => import('./VideoPlayer.tsx'));
+const PdfReader = lazy(() => import('./PdfReader.tsx'));
 const PdfAnnotator = lazy(() => import('./PdfAnnotator.tsx'));
 
 export interface ViewableDriveFile {
@@ -201,7 +201,7 @@ export function UniversalFileViewer({
   onFileUpdated,
 }: UniversalFileViewerProps) {
   const kind = useMemo(() => (file ? detectFileKind(file.name, file.mimeType) : 'drive-preview'), [file]);
-  const contentUrl = file ? getDriveFileContentUrl(file.id) : '';
+  const baseContentUrl = file ? getDriveFileContentUrl(file.id) : '';
   const drivePreviewUrl = file ? `https://drive.google.com/file/d/${encodeURIComponent(file.id)}/preview` : '';
 
   const [pdfMode, setPdfMode] = useState<'native' | 'drive' | 'annotate'>('native');
@@ -215,6 +215,17 @@ export function UniversalFileViewer({
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  const contentUrl = useMemo(() => {
+    if (!file) return '';
+    const v = encodeURIComponent(`${file.modifiedTime ?? '0'}-${reloadNonce}`);
+    return `${baseContentUrl}?v=${v}`;
+  }, [file, baseContentUrl, reloadNonce]);
+
+  const downloadUrl = useMemo(() => {
+    if (!file) return '';
+    return `${contentUrl}&download=1&name=${encodeURIComponent(file.name)}`;
+  }, [file, contentUrl]);
 
   // DOCX
   const [docxHtml, setDocxHtml] = useState('');
@@ -264,18 +275,25 @@ export function UniversalFileViewer({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [file, historyOpen, onClose]);
 
-  // Reset and load file content when file/reload changes
+  const fileId = file?.id ?? null;
+
+  // Reset UI mode only when opening a different file
   useEffect(() => {
-    if (!file) return;
-    let cancelled = false;
-    setError(null);
-    setLoading(false);
+    if (!fileId) return;
     setPdfMode('native');
     setForceDrivePreview(false);
     setEditing(false);
     setHistoryOpen(false);
     setZoom(1);
     setRotation(0);
+  }, [fileId]);
+
+  // Load file content when file or reload changes
+  useEffect(() => {
+    if (!file) return;
+    let cancelled = false;
+    setError(null);
+    setLoading(false);
     setDocxHtml('');
     setSheets([]);
     setActiveSheetIdx(0);
@@ -428,6 +446,7 @@ export function UniversalFileViewer({
   };
 
   const handleReplaceFile = async (replacement: File | undefined) => {
+    if (replaceInputRef.current) replaceInputRef.current.value = '';
     if (!file || !replacement) return;
     setSaving(true);
     const res = await overwriteDriveFileContent(
@@ -545,176 +564,314 @@ export function UniversalFileViewer({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.14 }}
-          className="fixed inset-0 z-[1700] flex flex-col"
+          className="fixed inset-0 h-[100dvh] z-[1700] flex flex-col pt-[env(safe-area-inset-top)]"
           style={{ backgroundColor: 'var(--t-bg)', color: 'var(--t-ink-1)' }}
           role="dialog"
           aria-modal="true"
           aria-label={file.name}
         >
-          {/* Compact Top Toolbar */}
+          {/* Compact Top Toolbar: pinned Close button + un-cramped 390px layout */}
           <div
-            className="h-12 shrink-0 px-3 sm:px-4 flex items-center justify-between gap-2 overflow-x-auto subtle-scroll"
+            className="shrink-0"
             style={{ backgroundColor: 'var(--t-sidebar)', borderBottom: '1px solid var(--t-line)' }}
           >
-            <div className="flex items-center gap-2 min-w-0 shrink">
-              <KindIcon size={15} strokeWidth={1.5} className="shrink-0" style={{ color: 'var(--t-accent)' }} />
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium truncate max-w-[160px] sm:max-w-[340px]">
-                  {file.name}
-                </div>
-                <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                  {file.folderPath && <span className="truncate max-w-[260px]">{file.folderPath}</span>}
-                  {file.sizeBytes ? <span>· {formatBytes(file.sizeBytes)}</span> : null}
+            <div className="h-12 px-3 sm:px-4 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <KindIcon size={15} strokeWidth={1.5} className="shrink-0" style={{ color: 'var(--t-accent)' }} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-medium truncate">
+                    {file.name}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                    {file.folderPath && <span className="hidden sm:inline truncate max-w-[260px]">{file.folderPath}</span>}
+                    {file.sizeBytes ? (
+                      <span>
+                        <span className="hidden sm:inline">· </span>
+                        {formatBytes(file.sizeBytes)}
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {kind === 'pdf' && (
-                <div
-                  className="flex items-center p-0.5 rounded-[7px] text-[11px]"
-                  style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
-                >
-                  {(['native', 'annotate', 'drive'] as const).map((m) => (
+              {/* Desktop inline controls */}
+              <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+                {kind === 'pdf' && (
+                  <div
+                    className="flex items-center p-0.5 rounded-[7px] text-[11px]"
+                    style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
+                  >
+                    {(['native', 'annotate', 'drive'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          setForceDrivePreview(false);
+                          setPdfMode(m);
+                        }}
+                        className="h-6 px-2.5 rounded-[5px] cursor-pointer transition-colors"
+                        style={{
+                          backgroundColor: pdfMode === m && !forceDrivePreview ? 'var(--t-active)' : 'transparent',
+                          color: pdfMode === m && !forceDrivePreview ? 'var(--t-ink-1)' : 'var(--t-ink-3)',
+                        }}
+                      >
+                        {m === 'native' ? 'Read' : m === 'annotate' ? 'Annotate' : 'Drive'}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {canTextEdit && !editing && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftText(textContent);
+                      setEditing(true);
+                    }}
+                    className="h-7 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs row-hover cursor-pointer"
+                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)', border: '1px solid var(--t-line)' }}
+                  >
+                    <PenLine size={12} strokeWidth={1.5} />
+                    <span>Edit</span>
+                  </button>
+                )}
+
+                {canTextEdit && editing && (
+                  <>
                     <button
-                      key={m}
                       type="button"
-                      onClick={() => {
-                        setForceDrivePreview(false);
-                        setPdfMode(m);
-                      }}
-                      className="h-6 px-2 rounded-[5px] cursor-pointer transition-colors capitalize"
-                      style={{
-                        backgroundColor: pdfMode === m && !forceDrivePreview ? 'var(--t-active)' : 'transparent',
-                        color: pdfMode === m && !forceDrivePreview ? 'var(--t-ink-1)' : 'var(--t-ink-3)',
-                      }}
+                      onClick={() => setEditing(false)}
+                      className="h-7 px-2.5 rounded-[6px] text-xs row-hover cursor-pointer"
+                      style={{ color: 'var(--t-ink-3)' }}
                     >
-                      {m === 'native' ? 'Read' : m === 'annotate' ? 'Annotate' : 'Drive'}
+                      Cancel
                     </button>
-                  ))}
-                </div>
-              )}
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleSaveText()}
+                      className="h-7 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--t-accent)', color: 'var(--t-accent-fg)' }}
+                    >
+                      {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} strokeWidth={1.75} />}
+                      <span>Save</span>
+                    </button>
+                  </>
+                )}
 
-              {canTextEdit && !editing && (
+                {kind === 'docx' && (
+                  <button
+                    type="button"
+                    onClick={() => replaceInputRef.current?.click()}
+                    className="h-7 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs row-hover cursor-pointer"
+                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-2)', border: '1px solid var(--t-line)' }}
+                    title="Upload edited DOCX to replace in-place (keeps version history)"
+                  >
+                    <Upload size={12} strokeWidth={1.5} />
+                    <span className="hidden md:inline">Replace</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => {
-                    setDraftText(textContent);
-                    setEditing(true);
+                  onClick={() => void handleIndexNow()}
+                  disabled={indexing}
+                  className="h-7 px-2 rounded-[6px] flex items-center gap-1 text-xs row-hover cursor-pointer disabled:opacity-50"
+                  style={{ color: 'var(--t-ink-2)' }}
+                  title="Index content for contextual search"
+                  aria-label="Index for search"
+                >
+                  {indexing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} strokeWidth={1.5} />}
+                  <span className="hidden lg:inline">Index</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleHistory}
+                  className="h-7 px-2 rounded-[6px] flex items-center gap-1 text-xs row-hover cursor-pointer"
+                  style={{
+                    backgroundColor: historyOpen ? 'var(--t-active)' : 'transparent',
+                    color: historyOpen ? 'var(--t-ink-1)' : 'var(--t-ink-2)',
                   }}
-                  className="h-7 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs row-hover cursor-pointer"
-                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)', border: '1px solid var(--t-line)' }}
+                  title="Version history"
+                  aria-label="Version history"
                 >
-                  <PenLine size={12} strokeWidth={1.5} />
-                  <span className="hidden sm:inline">Edit</span>
+                  <History size={13} strokeWidth={1.5} />
+                  <span className="hidden md:inline">History</span>
                 </button>
-              )}
 
-              {canTextEdit && editing && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setEditing(false)}
-                    className="h-7 px-2.5 rounded-[6px] text-xs row-hover cursor-pointer"
-                    style={{ color: 'var(--t-ink-3)' }}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void handleSaveText()}
-                    className="h-7 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
-                  >
-                    {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} strokeWidth={1.75} />}
-                    <span>Save</span>
-                  </button>
-                </>
-              )}
-
-              {kind === 'docx' && (
-                <button
-                  type="button"
-                  onClick={() => replaceInputRef.current?.click()}
-                  className="h-7 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs row-hover cursor-pointer"
-                  style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-2)', border: '1px solid var(--t-line)' }}
-                  title="Upload edited DOCX to replace in-place (keeps version history)"
-                >
-                  <Upload size={12} strokeWidth={1.5} />
-                  <span className="hidden md:inline">Replace</span>
-                </button>
-              )}
-              <input
-                ref={replaceInputRef}
-                type="file"
-                className="hidden"
-                onChange={(e) => void handleReplaceFile(e.target.files?.[0])}
-              />
-
-              <button
-                type="button"
-                onClick={() => void handleIndexNow()}
-                disabled={indexing}
-                className="h-7 px-2 rounded-[6px] flex items-center gap-1 text-xs row-hover cursor-pointer disabled:opacity-50"
-                style={{ color: 'var(--t-ink-2)' }}
-                title="Index content for contextual search"
-                aria-label="Index for search"
-              >
-                {indexing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} strokeWidth={1.5} />}
-                <span className="hidden lg:inline">Index</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleToggleHistory}
-                className="h-7 px-2 rounded-[6px] flex items-center gap-1 text-xs row-hover cursor-pointer"
-                style={{
-                  backgroundColor: historyOpen ? 'var(--t-active)' : 'transparent',
-                  color: historyOpen ? 'var(--t-ink-1)' : 'var(--t-ink-2)',
-                }}
-                title="Version history"
-                aria-label="Version history"
-              >
-                <History size={13} strokeWidth={1.5} />
-                <span className="hidden md:inline">History</span>
-              </button>
-
-              <a
-                href={contentUrl}
-                download={file.name}
-                className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover"
-                style={{ color: 'var(--t-ink-2)' }}
-                title="Download"
-                aria-label="Download"
-              >
-                <Download size={14} strokeWidth={1.5} />
-              </a>
-
-              {file.webViewLink && (
                 <a
-                  href={file.webViewLink}
-                  target="_blank"
-                  rel="noreferrer"
+                  href={downloadUrl}
+                  download={file.name}
                   className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover"
                   style={{ color: 'var(--t-ink-2)' }}
-                  title="Open in Google Drive"
-                  aria-label="Open in Google Drive"
+                  title="Download"
+                  aria-label="Download"
                 >
-                  <ExternalLink size={14} strokeWidth={1.5} />
+                  <Download size={14} strokeWidth={1.5} />
                 </a>
-              )}
+
+                {file.webViewLink && (
+                  <a
+                    href={file.webViewLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover"
+                    style={{ color: 'var(--t-ink-2)' }}
+                    title="Open in Google Drive"
+                    aria-label="Open in Google Drive"
+                  >
+                    <ExternalLink size={14} strokeWidth={1.5} />
+                  </a>
+                )}
+              </div>
 
               <button
                 type="button"
                 onClick={onClose}
-                className="h-7 w-7 rounded-[6px] flex items-center justify-center row-hover cursor-pointer"
+                className="h-9 w-9 sm:h-7 sm:w-7 rounded-[6px] flex items-center justify-center row-hover cursor-pointer shrink-0"
                 style={{ color: 'var(--t-ink-2)' }}
                 aria-label="Close viewer"
               >
-                <X size={16} strokeWidth={1.5} />
+                <X size={17} strokeWidth={1.5} />
               </button>
             </div>
+
+            {/* Mobile secondary action strip (keeps Close button always visible on 390px) */}
+            <div
+              className="flex sm:hidden items-center justify-between gap-2 px-3 py-1.5 border-t overflow-x-auto subtle-scroll"
+              style={{ borderColor: 'var(--t-line)' }}
+            >
+              <div className="flex items-center gap-1.5 shrink-0">
+                {kind === 'pdf' && (
+                  <div
+                    className="flex items-center p-0.5 rounded-[7px] text-[11px]"
+                    style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
+                  >
+                    {(['native', 'annotate', 'drive'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          setForceDrivePreview(false);
+                          setPdfMode(m);
+                        }}
+                        className="h-7 px-2.5 rounded-[5px] cursor-pointer transition-colors"
+                        style={{
+                          backgroundColor: pdfMode === m && !forceDrivePreview ? 'var(--t-active)' : 'transparent',
+                          color: pdfMode === m && !forceDrivePreview ? 'var(--t-ink-1)' : 'var(--t-ink-3)',
+                        }}
+                      >
+                        {m === 'native' ? 'Read' : m === 'annotate' ? 'Annotate' : 'Drive'}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {canTextEdit && !editing && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftText(textContent);
+                      setEditing(true);
+                    }}
+                    className="h-8 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs row-hover cursor-pointer"
+                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-1)', border: '1px solid var(--t-line)' }}
+                  >
+                    <PenLine size={12} strokeWidth={1.5} />
+                    <span>Edit</span>
+                  </button>
+                )}
+
+                {canTextEdit && editing && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setEditing(false)}
+                      className="h-8 px-2.5 rounded-[6px] text-xs row-hover cursor-pointer"
+                      style={{ color: 'var(--t-ink-3)' }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleSaveText()}
+                      className="h-8 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--t-accent)', color: 'var(--t-accent-fg)' }}
+                    >
+                      {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} strokeWidth={1.75} />}
+                      <span>Save</span>
+                    </button>
+                  </>
+                )}
+
+                {kind === 'docx' && (
+                  <button
+                    type="button"
+                    onClick={() => replaceInputRef.current?.click()}
+                    className="h-8 px-2.5 rounded-[6px] flex items-center gap-1.5 text-xs row-hover cursor-pointer"
+                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-2)', border: '1px solid var(--t-line)' }}
+                  >
+                    <Upload size={12} strokeWidth={1.5} />
+                    <span>Replace</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleIndexNow()}
+                  disabled={indexing}
+                  className="h-8 w-8 rounded-[6px] flex items-center justify-center row-hover cursor-pointer disabled:opacity-50"
+                  style={{ color: 'var(--t-ink-2)' }}
+                  aria-label="Index for search"
+                >
+                  {indexing ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} strokeWidth={1.5} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleHistory}
+                  className="h-8 w-8 rounded-[6px] flex items-center justify-center row-hover cursor-pointer"
+                  style={{
+                    backgroundColor: historyOpen ? 'var(--t-active)' : 'transparent',
+                    color: historyOpen ? 'var(--t-ink-1)' : 'var(--t-ink-2)',
+                  }}
+                  aria-label="Version history"
+                >
+                  <History size={14} strokeWidth={1.5} />
+                </button>
+                <a
+                  href={downloadUrl}
+                  download={file.name}
+                  className="h-8 w-8 rounded-[6px] flex items-center justify-center row-hover"
+                  style={{ color: 'var(--t-ink-2)' }}
+                  aria-label="Download"
+                >
+                  <Download size={14} strokeWidth={1.5} />
+                </a>
+                {file.webViewLink && (
+                  <a
+                    href={file.webViewLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="h-8 w-8 rounded-[6px] flex items-center justify-center row-hover"
+                    style={{ color: 'var(--t-ink-2)' }}
+                    aria-label="Open in Google Drive"
+                  >
+                    <ExternalLink size={14} strokeWidth={1.5} />
+                  </a>
+                )}
+              </div>
+            </div>
+
+            <input
+              ref={replaceInputRef}
+              type="file"
+              className="hidden"
+              onChange={(e) => void handleReplaceFile(e.target.files?.[0])}
+            />
           </div>
 
           {/* Body + optional History Drawer */}
@@ -733,7 +890,7 @@ export function UniversalFileViewer({
                       type="button"
                       onClick={() => setForceDrivePreview(true)}
                       className="h-8 px-3.5 rounded-[7px] text-xs font-medium cursor-pointer"
-                      style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
+                      style={{ backgroundColor: 'var(--t-accent)', color: 'var(--t-accent-fg)' }}
                     >
                       Open Drive preview
                     </button>
@@ -752,7 +909,7 @@ export function UniversalFileViewer({
                   src={drivePreviewUrl}
                   title={file.name}
                   className="w-full h-full border-0"
-                  style={{ backgroundColor: '#1a1917' }}
+                  style={{ backgroundColor: 'var(--t-bg)' }}
                 />
               ) : kind === 'pdf' && pdfMode === 'annotate' ? (
                 <Suspense
@@ -767,6 +924,8 @@ export function UniversalFileViewer({
                     src={contentUrl}
                     fileId={file.id}
                     fileName={file.name}
+                    downloadUrl={downloadUrl}
+                    onFallbackDrivePreview={() => setForceDrivePreview(true)}
                     onSaved={() => {
                       onNotify?.('Annotations saved to Google Drive. Previous PDF kept in History.', 'success');
                       setPdfMode('native');
@@ -778,13 +937,24 @@ export function UniversalFileViewer({
                   />
                 </Suspense>
               ) : kind === 'pdf' ? (
-                <iframe
-                  key={`${file.id}-${reloadNonce}`}
-                  src={contentUrl}
-                  title={file.name}
-                  className="w-full h-full border-0"
-                  style={{ backgroundColor: '#ffffff' }}
-                />
+                <Suspense
+                  fallback={
+                    <div className="h-full flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--t-ink-3)' }}>
+                      <Loader2 size={15} className="animate-spin" />
+                      <span>Preparing PDF reader…</span>
+                    </div>
+                  }
+                >
+                  <PdfReader
+                    key={`${file.id}-${reloadNonce}`}
+                    src={contentUrl}
+                    title={file.name}
+                    downloadUrl={downloadUrl}
+                    webViewLink={file.webViewLink}
+                    onFallbackDrivePreview={() => setForceDrivePreview(true)}
+                    onError={(msg) => onNotify?.(msg, 'error')}
+                  />
+                </Suspense>
               ) : kind === 'video' || kind === 'audio' ? (
                 <Suspense
                   fallback={
@@ -855,7 +1025,7 @@ export function UniversalFileViewer({
                   <div
                     className="flex-1 overflow-auto flex items-center justify-center p-6"
                     style={{
-                      backgroundColor: checkerBg ? '#262421' : '#0b0a09',
+                      backgroundColor: checkerBg ? 'var(--t-active)' : 'var(--t-bg)',
                     }}
                   >
                     <img
@@ -926,7 +1096,7 @@ export function UniversalFileViewer({
                           <tr
                             key={ri}
                             style={{
-                              backgroundColor: ri === 0 ? 'var(--t-surface)' : ri % 2 === 0 ? 'transparent' : 'rgba(255,255,255,0.015)',
+                              backgroundColor: ri === 0 ? 'var(--t-surface)' : ri % 2 === 0 ? 'transparent' : 'var(--t-hover)',
                             }}
                           >
                             <td
@@ -1017,7 +1187,16 @@ export function UniversalFileViewer({
                         Select any file inside the archive to preview it.
                       </div>
                     ) : zipPreviewUrl && selectedZipPath.toLowerCase().endsWith('.pdf') ? (
-                      <iframe src={zipPreviewUrl} title={selectedZipPath} className="w-full h-full border-0 rounded-[8px]" />
+                      <Suspense
+                        fallback={
+                          <div className="h-full flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--t-ink-3)' }}>
+                            <Loader2 size={14} className="animate-spin" />
+                            <span>Loading PDF…</span>
+                          </div>
+                        }
+                      >
+                        <PdfReader src={zipPreviewUrl} title={selectedZipPath} />
+                      </Suspense>
                     ) : zipPreviewUrl ? (
                       <div className="h-full flex items-center justify-center">
                         <img src={zipPreviewUrl} alt={selectedZipPath} className="max-w-full max-h-full rounded-[6px]" />
@@ -1069,7 +1248,7 @@ export function UniversalFileViewer({
                   animate={{ x: 0, opacity: 1 }}
                   exit={{ x: 280, opacity: 0 }}
                   transition={{ duration: 0.16, ease: TRIAGE_EASE }}
-                  className="w-[280px] shrink-0 h-full overflow-y-auto subtle-scroll p-4 space-y-3 absolute right-0 top-0 bottom-0 z-20 sm:static"
+                  className="w-[280px] shrink-0 h-full overflow-y-auto subtle-scroll p-4 pb-[calc(16px+env(safe-area-inset-bottom))] space-y-3 absolute right-0 top-0 bottom-0 z-20 sm:static"
                   style={{
                     backgroundColor: 'var(--t-elevated)',
                     borderLeft: '1px solid var(--t-line-strong)',
@@ -1139,15 +1318,6 @@ export function UniversalFileViewer({
                       ))}
                     </div>
                   )}
-                  <div className="pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setPdfMode(pdfMode === 'native' ? 'drive' : 'native')}
-                      className="hidden"
-                    >
-                      <Eye size={12} />
-                    </button>
-                  </div>
                 </motion.aside>
               )}
             </AnimatePresence>

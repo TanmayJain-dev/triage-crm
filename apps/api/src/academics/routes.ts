@@ -709,6 +709,7 @@ academicsRoutes.post('/folders/rename', async (c) => {
   }
   const newPath = [...segments.slice(0, -1), newName].join('/');
 
+  let renamedOnDrive = false;
   const accessToken = await withRequestPgClient(c, (client) =>
     getValidDriveAccessToken(client, c.env)
   );
@@ -726,6 +727,7 @@ academicsRoutes.post('/folders/rename', async (c) => {
       if (!res.ok) {
         return c.json({ error: 'DRIVE_FOLDER_RENAME_FAILED', status: res.status }, 502);
       }
+      renamedOnDrive = true;
     }
   }
 
@@ -739,7 +741,7 @@ academicsRoutes.post('/folders/rename', async (c) => {
     );
   });
 
-  return c.json({ ok: true, oldPath, newPath });
+  return c.json({ ok: true, oldPath, newPath, renamedOnDrive });
 });
 
 academicsRoutes.delete('/folders', async (c) => {
@@ -866,7 +868,10 @@ academicsRoutes.get('/attendance', async (c) => {
     if (!tokenRes.ok) {
       return { ok: false as const, status: 502, error: 'EDUMARSHAL_LOGIN_FAILED' };
     }
-    const tokenData = (await tokenRes.json()) as Record<string, unknown>;
+    const tokenData = (await tokenRes.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!tokenData) {
+      return { ok: false as const, status: 502, error: 'EDUMARSHAL_BAD_JSON' };
+    }
     const userId = String(tokenData['X-UserId'] ?? '');
     const accessToken = String(tokenData['access_token'] ?? '');
     if (!userId || !accessToken) {
@@ -890,7 +895,7 @@ academicsRoutes.get('/attendance', async (c) => {
       return { ok: false as const, status: 502, error: 'EDUMARSHAL_FETCH_FAILED' };
     }
 
-    const raw = (await attRes.json()) as {
+    const raw = (await attRes.json().catch(() => null)) as {
       stdSubAtdDetails?: {
         overallPercentage?: number;
         overallPresent?: number;
@@ -902,7 +907,10 @@ academicsRoutes.get('/attendance', async (c) => {
           subjects?: Array<Record<string, unknown>>;
         }>;
       };
-    };
+    } | null;
+    if (!raw) {
+      return { ok: false as const, status: 502, error: 'EDUMARSHAL_BAD_JSON' };
+    }
 
     const details = raw.stdSubAtdDetails ?? {};
     const first = details.studentSubjectAttendance?.[0];

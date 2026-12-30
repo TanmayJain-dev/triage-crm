@@ -407,10 +407,12 @@ function createTriageLinkShapeUtil(
 
 export interface CanvasStudioProps {
   notes: Note[];
+  notesLoaded?: boolean;
   items: Item[];
   projects: Project[];
   theme: 'obsidian' | 'paper';
   initialCanvasId?: string | null;
+  onSelectCanvas?: (canvasId: string | null, mode?: 'push' | 'replace') => void;
   onCreateCanvas: (title: string) => Promise<string>;
   onSaveCanvasNote: (note: Note, patch: Partial<Note>) => Promise<void> | void;
   onDeleteCanvasNote: (note: Note) => void;
@@ -419,10 +421,12 @@ export interface CanvasStudioProps {
 
 export default function CanvasStudio({
   notes,
+  notesLoaded = true,
   items,
   projects,
   theme,
   initialCanvasId,
+  onSelectCanvas,
   onCreateCanvas,
   onSaveCanvasNote,
   onDeleteCanvasNote,
@@ -436,6 +440,7 @@ export default function CanvasStudio({
   const [selectedId, setSelectedId] = useState<string>(
     initialCanvasId || canvasNotes[0]?.id || ''
   );
+  const prevInitialCanvasIdRef = useRef<string | null | undefined>(initialCanvasId);
   const [search, setSearch] = useState('');
   const [sizeExceededMsg, setSizeExceededMsg] = useState<string | null>(null);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
@@ -462,7 +467,8 @@ export default function CanvasStudio({
   const persistChainRef = useRef<Promise<void>>(Promise.resolve());
 
   const activeCanvas =
-    canvasNotes.find((n) => n.id === selectedId) ?? canvasNotes[0] ?? null;
+    canvasNotes.find((n) => n.id === selectedId) ??
+    (notesLoaded || canvasNotes.length > 0 ? canvasNotes[0] ?? null : null);
 
   const activeCanvasRef = useRef<Note | null>(activeCanvas);
   activeCanvasRef.current = activeCanvas;
@@ -477,13 +483,25 @@ export default function CanvasStudio({
     []
   );
 
+  // Sync only when initialCanvasId prop genuinely changes (popstate / external jump),
+  // NEVER snapping back on autosave ticks or clobbering cold-load URLs before Dexie loads!
   useEffect(() => {
-    if (initialCanvasId && canvasNotes.some((n) => n.id === initialCanvasId)) {
+    if (initialCanvasId === prevInitialCanvasIdRef.current) return;
+    prevInitialCanvasIdRef.current = initialCanvasId;
+    if (initialCanvasId) {
+      if (titleTimerRef.current && activeCanvasRef.current) {
+        window.clearTimeout(titleTimerRef.current);
+        titleTimerRef.current = null;
+      }
       setSelectedId(initialCanvasId);
-    } else if (!selectedId && canvasNotes[0]) {
+    }
+  }, [initialCanvasId]);
+
+  useEffect(() => {
+    if (!selectedId && notesLoaded && canvasNotes[0]) {
       setSelectedId(canvasNotes[0].id);
     }
-  }, [initialCanvasId, canvasNotes, selectedId]);
+  }, [selectedId, notesLoaded, canvasNotes]);
 
   useEffect(() => {
     if (!mountedEditor) return;
@@ -493,27 +511,34 @@ export default function CanvasStudio({
   }, [theme, mountedEditor]);
 
   // Serialize writes through a promise chain so rapid saves never race on stale note.version
-  const enqueueBodyPersist = useCallback((boardId: string, bodyMd: string, sizeBytes: number) => {
-    persistChainRef.current = persistChainRef.current
-      .then(async () => {
-        const freshNote = (await getNoteById(boardId)) ?? activeCanvasRef.current;
-        if (!freshNote || freshNote.id !== boardId) return;
+  const enqueueBodyPersist = useCallback(
+    (boardId: string, bodyMd: string, sizeBytes: number, prevBodyMd: string) => {
+      persistChainRef.current = persistChainRef.current
+        .then(async () => {
+          const freshNote = (await getNoteById(boardId)) ?? activeCanvasRef.current;
+          if (!freshNote || freshNote.id !== boardId) return;
 
-        if (sizeBytes > CANVAS_SYNC_LIMIT_BYTES) {
-          await saveDraftStrict(`canvas:${freshNote.id}:oversized`, bodyMd);
-          setSizeExceededMsg(
-            `Board is ${Math.round(sizeBytes / 1024)} KB (sync limit 240 KB). Kept locally — export SVG/PNG or remove large embedded images to sync.`
-          );
-          return;
-        }
+          if (sizeBytes > CANVAS_SYNC_LIMIT_BYTES) {
+            await saveDraftStrict(`canvas:${freshNote.id}:oversized`, bodyMd);
+            setSizeExceededMsg(
+              `Board is ${Math.round(sizeBytes / 1024)} KB (sync limit 240 KB). Kept locally — export SVG/PNG or remove large embedded images to sync.`
+            );
+            return;
+          }
 
-        setSizeExceededMsg(null);
-        await onSaveRef.current(freshNote, { folder: CANVAS_FOLDER, bodyMd });
-      })
-      .catch(() => {
-        // Keep editor calm; sync recovery handles transient errors
-      });
-  }, []);
+          setSizeExceededMsg(null);
+          await onSaveRef.current(freshNote, { folder: CANVAS_FOLDER, bodyMd });
+        })
+        .catch(() => {
+          isDirtyRef.current = true;
+          if (lastPersistedBodyRef.current === bodyMd) {
+            lastPersistedBodyRef.current = prevBodyMd;
+          }
+          setSizeExceededMsg('Could not save the latest canvas edit right now. Make another change or retry shortly.');
+        });
+    },
+    []
+  );
 
   const commitEditorSnapshot = useCallback(
     (editor: Editor, boardId: string, force = false) => {
@@ -529,9 +554,10 @@ export default function CanvasStudio({
         return;
       }
 
+      const prevBodyMd = lastPersistedBodyRef.current;
       lastPersistedBodyRef.current = bodyMd;
       isDirtyRef.current = false;
-      enqueueBodyPersist(boardId, bodyMd, sizeBytes);
+      enqueueBodyPersist(boardId, bodyMd, sizeBytes, prevBodyMd);
     },
     [enqueueBodyPersist]
   );
@@ -635,6 +661,19 @@ export default function CanvasStudio({
     void onSaveRef.current(current, { title: cleaned });
   }, []);
 
+  const handleSelectBoard = useCallback(
+    (nextId: string, mode: 'push' | 'replace' = 'push') => {
+      if (nextId === activeCanvasRef.current?.id) return;
+      if (titleTimerRef.current && activeCanvasRef.current) {
+        flushTitleSave(activeCanvasRef.current.id, draftTitle);
+      }
+      prevInitialCanvasIdRef.current = nextId;
+      setSelectedId(nextId);
+      onSelectCanvas?.(nextId, mode);
+    },
+    [draftTitle, flushTitleSave, onSelectCanvas]
+  );
+
   const handleInsertChart = () => {
     const editor = editorRef.current;
     if (!editor) return;
@@ -678,23 +717,36 @@ export default function CanvasStudio({
     const editor = editorRef.current;
     if (!editor) return;
     const ids = Array.from(editor.getCurrentPageShapeIds());
-    if (ids.length === 0) return;
-    const result = await editor.getSvgString(ids, { background: true });
-    if (!result) return;
-    const blob = new Blob([result.svg], { type: 'image/svg+xml' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${sanitizeFilename(activeCanvas?.title || 'triage-canvas')}.svg`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (ids.length === 0) {
+      setSizeExceededMsg('Add something to the board before exporting.');
+      return;
+    }
+    try {
+      const result = await editor.getSvgString(ids, { background: true });
+      if (!result) {
+        setSizeExceededMsg('Could not generate SVG export.');
+        return;
+      }
+      const blob = new Blob([result.svg], { type: 'image/svg+xml' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${sanitizeFilename(activeCanvas?.title || 'triage-canvas')}.svg`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setSizeExceededMsg('Could not export SVG for this board.');
+    }
   };
 
   const handleExportPng = async () => {
     const editor = editorRef.current;
     if (!editor) return;
     const ids = Array.from(editor.getCurrentPageShapeIds());
-    if (ids.length === 0) return;
+    if (ids.length === 0) {
+      setSizeExceededMsg('Add something to the board before exporting.');
+      return;
+    }
     try {
       const { blob } = await editor.toImage(ids, { format: 'png', background: true, scale: 2 });
       const url = URL.createObjectURL(blob);
@@ -734,6 +786,7 @@ export default function CanvasStudio({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Boards..."
+                aria-label="Search boards"
                 className="bg-transparent w-full"
                 style={{ color: 'var(--t-ink-1)' }}
               />
@@ -741,8 +794,13 @@ export default function CanvasStudio({
             <button
               type="button"
               onClick={async () => {
+                if (titleTimerRef.current && activeCanvasRef.current) {
+                  flushTitleSave(activeCanvasRef.current.id, draftTitle);
+                }
                 const id = await onCreateCanvas(`Board ${canvasNotes.length + 1}`);
+                prevInitialCanvasIdRef.current = id;
                 setSelectedId(id);
+                onSelectCanvas?.(id, 'push');
               }}
               className="h-7 w-7 rounded-[6px] flex items-center justify-center cursor-pointer"
               style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
@@ -766,7 +824,7 @@ export default function CanvasStudio({
               >
                 <button
                   type="button"
-                  onClick={() => setSelectedId(c.id)}
+                  onClick={() => handleSelectBoard(c.id)}
                   className="min-w-0 flex-1 text-left cursor-pointer"
                 >
                   <div className="text-[13px] truncate" style={{ color: active ? 'var(--t-ink-1)' : 'var(--t-ink-2)' }}>
@@ -780,8 +838,19 @@ export default function CanvasStudio({
                   <button
                     type="button"
                     onClick={() => {
+                      const wasActive = c.id === activeCanvas?.id;
+                      if (wasActive && titleTimerRef.current) {
+                        window.clearTimeout(titleTimerRef.current);
+                        titleTimerRef.current = null;
+                      }
+                      const fallback = canvasNotes.find((n) => n.id !== c.id)?.id ?? null;
                       onDeleteCanvasNote(c);
                       setConfirmDeleteId(null);
+                      if (wasActive) {
+                        prevInitialCanvasIdRef.current = fallback;
+                        setSelectedId(fallback ?? '');
+                        onSelectCanvas?.(fallback, 'replace');
+                      }
                     }}
                     className="px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer shrink-0"
                     style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
@@ -819,7 +888,7 @@ export default function CanvasStudio({
                 {canvasNotes.length > 1 && (
                   <Select
                     value={activeCanvas.id}
-                    onChange={(nextId) => setSelectedId(nextId)}
+                    onChange={(nextId) => handleSelectBoard(nextId)}
                     options={canvasNotes.map((c) => ({ value: c.id, label: c.title }))}
                     ariaLabel="Select board"
                     size="sm"
@@ -854,8 +923,13 @@ export default function CanvasStudio({
                 <button
                   type="button"
                   onClick={async () => {
+                    if (titleTimerRef.current && activeCanvasRef.current) {
+                      flushTitleSave(activeCanvasRef.current.id, draftTitle);
+                    }
                     const id = await onCreateCanvas(`Board ${canvasNotes.length + 1}`);
+                    prevInitialCanvasIdRef.current = id;
                     setSelectedId(id);
+                    onSelectCanvas?.(id, 'push');
                   }}
                   className="md:hidden h-7 px-2 rounded-[6px] flex items-center gap-1 cursor-pointer"
                   style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}
@@ -863,6 +937,39 @@ export default function CanvasStudio({
                   <Plus size={12} strokeWidth={1.75} />
                   <span>New</span>
                 </button>
+
+                {confirmDeleteId === activeCanvas.id ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (titleTimerRef.current) {
+                        window.clearTimeout(titleTimerRef.current);
+                        titleTimerRef.current = null;
+                      }
+                      const fallback = canvasNotes.find((n) => n.id !== activeCanvas.id)?.id ?? null;
+                      onDeleteCanvasNote(activeCanvas);
+                      setConfirmDeleteId(null);
+                      prevInitialCanvasIdRef.current = fallback;
+                      setSelectedId(fallback ?? '');
+                      onSelectCanvas?.(fallback, 'replace');
+                    }}
+                    className="md:hidden h-7 px-2 rounded-[6px] text-[11px] font-medium cursor-pointer"
+                    style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+                  >
+                    Delete
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(activeCanvas.id)}
+                    className="md:hidden h-7 w-7 rounded-[6px] flex items-center justify-center row-hover cursor-pointer"
+                    style={{ backgroundColor: 'var(--t-surface)', color: 'var(--t-ink-3)' }}
+                    aria-label={`Delete ${activeCanvas.title}`}
+                    title="Delete board"
+                  >
+                    <Trash2 size={13} strokeWidth={1.5} />
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -985,6 +1092,10 @@ export default function CanvasStudio({
               />
             </div>
           </>
+        ) : !notesLoaded && initialCanvasId ? (
+          <div className="flex-1 flex items-center justify-center p-8 text-xs font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+            Loading board...
+          </div>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
             <div className="text-sm font-medium">Canvas</div>
@@ -996,7 +1107,9 @@ export default function CanvasStudio({
               type="button"
               onClick={async () => {
                 const id = await onCreateCanvas('Architecture board');
+                prevInitialCanvasIdRef.current = id;
                 setSelectedId(id);
+                onSelectCanvas?.(id, 'push');
               }}
               className="h-8 px-4 rounded-[7px] text-xs font-medium cursor-pointer"
               style={{ backgroundColor: 'var(--t-primary-bg)', color: 'var(--t-primary-fg)' }}

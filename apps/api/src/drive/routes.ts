@@ -447,6 +447,96 @@ driveRoutes.get('/files', requireAuth, async (c) => {
   return c.json(data);
 });
 
+const RANGE_HEADER_RE = /^bytes=(?:\d+-\d*|\d*-\d+)$/i;
+
+function buildContentDisposition(download: boolean, rawName?: string): string {
+  if (!download) return 'inline';
+  const cleaned = (rawName ?? 'download')
+    .replace(/[\r\n\0-\x1f\x7f"\\/:*?<>|]+/g, '_')
+    .trim()
+    .slice(0, 140) || 'download';
+  const ascii = cleaned.replace(/[^\x20-\x7e]/g, '_');
+  const encoded = encodeURIComponent(cleaned).replace(/'/g, '%27');
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+function setDriveContentHeaders(
+  headers: Headers,
+  res: Response,
+  opts: { download: boolean; fileName?: string; versioned: boolean }
+): void {
+  const forward = ['content-type', 'content-length', 'content-range', 'etag', 'last-modified', 'content-encoding'];
+  for (const name of forward) {
+    const val = res.headers.get(name);
+    if (val) headers.set(name, val);
+  }
+  const contentEncoding = (res.headers.get('content-encoding') || 'identity').toLowerCase();
+  const hasLengthOrRange = Boolean(res.headers.get('content-length') || res.headers.get('content-range'));
+  const upstreamAcceptRanges = res.headers.get('accept-ranges');
+  if (upstreamAcceptRanges) {
+    headers.set('Accept-Ranges', upstreamAcceptRanges);
+  } else if (hasLengthOrRange && contentEncoding === 'identity') {
+    headers.set('Accept-Ranges', 'bytes');
+  }
+  headers.set('Content-Disposition', buildContentDisposition(opts.download, opts.fileName));
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Frame-Options', 'SAMEORIGIN');
+  headers.set(
+    'Cache-Control',
+    opts.versioned ? 'private, max-age=300' : 'private, no-cache, must-revalidate'
+  );
+}
+
+driveRoutes.on('HEAD', '/files/:id/content', requireAuth, async (c) => {
+  const fileId = c.req.param('id') ?? '';
+  if (!DRIVE_FILE_ID_RE.test(fileId)) {
+    return c.body(null, 400);
+  }
+
+  const accessToken = await withRequestPgClient(c, (client) =>
+    getValidDriveAccessToken(client, c.env)
+  );
+  if (!accessToken) {
+    return c.body(null, 401);
+  }
+
+  const metaRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=size,mimeType,name,md5Checksum,modifiedTime`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!metaRes.ok) {
+    return c.body(null, metaRes.status === 404 ? 404 : 502);
+  }
+  const meta = (await metaRes.json()) as {
+    size?: string;
+    mimeType?: string;
+    name?: string;
+    md5Checksum?: string;
+    modifiedTime?: string;
+  };
+
+  const headers = new Headers();
+  if (meta.mimeType) headers.set('Content-Type', meta.mimeType);
+  if (meta.size && /^\d+$/.test(meta.size)) {
+    headers.set('Content-Length', meta.size);
+    headers.set('Accept-Ranges', 'bytes');
+  }
+  if (meta.md5Checksum) headers.set('ETag', `"${meta.md5Checksum}"`);
+  if (meta.modifiedTime) {
+    const modMs = Date.parse(meta.modifiedTime);
+    if (Number.isFinite(modMs)) headers.set('Last-Modified', new Date(modMs).toUTCString());
+  }
+  const download = c.req.query('download') === '1';
+  headers.set('Content-Disposition', buildContentDisposition(download, c.req.query('name') || meta.name));
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Frame-Options', 'SAMEORIGIN');
+  headers.set(
+    'Cache-Control',
+    c.req.query('v') ? 'private, max-age=300' : 'private, no-cache, must-revalidate'
+  );
+  return new Response(null, { status: 200, headers });
+});
+
 driveRoutes.get('/files/:id/content', requireAuth, async (c) => {
   const fileId = c.req.param('id') ?? '';
   if (!DRIVE_FILE_ID_RE.test(fileId)) {
@@ -463,28 +553,44 @@ driveRoutes.get('/files/:id/content', requireAuth, async (c) => {
   const upstreamHeaders: Record<string, string> = {
     Authorization: `Bearer ${accessToken}`,
   };
-  const range = c.req.header('Range');
-  if (range) upstreamHeaders['Range'] = range;
+  const range = c.req.header('Range')?.trim();
+  if (range) {
+    if (!RANGE_HEADER_RE.test(range)) {
+      return c.json({ error: 'INVALID_RANGE' }, 416);
+    }
+    upstreamHeaders['Range'] = range;
+    const ifRange = c.req.header('If-Range')?.trim();
+    if (ifRange) upstreamHeaders['If-Range'] = ifRange;
+  }
 
   const res = await fetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
     { headers: upstreamHeaders }
   );
 
+  if (res.status === 416) {
+    const headers = new Headers();
+    const contentRange = res.headers.get('content-range');
+    if (contentRange) headers.set('Content-Range', contentRange);
+    headers.set('Accept-Ranges', 'bytes');
+    headers.set('X-Content-Type-Options', 'nosniff');
+    return new Response(null, { status: 416, headers });
+  }
+
+  if (res.status === 304) {
+    return new Response(null, { status: 304 });
+  }
+
   if (!res.ok && res.status !== 206) {
     return c.json({ error: 'DRIVE_FETCH_FAILED', status: res.status }, res.status === 404 ? 404 : 502);
   }
 
   const headers = new Headers();
-  const forward = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag'];
-  for (const name of forward) {
-    const val = res.headers.get(name);
-    if (val) headers.set(name, val);
-  }
-  headers.set('Content-Disposition', 'inline');
-  headers.set('X-Content-Type-Options', 'nosniff');
-  headers.set('X-Frame-Options', 'SAMEORIGIN');
-  headers.set('Cache-Control', 'private, max-age=300');
+  setDriveContentHeaders(headers, res, {
+    download: c.req.query('download') === '1',
+    fileName: c.req.query('name'),
+    versioned: Boolean(c.req.query('v')),
+  });
 
   return new Response(res.body, { status: res.status, headers });
 });

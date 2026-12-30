@@ -172,7 +172,7 @@ export function Select<T extends string | number = string>({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.1 }}
-                className="fixed inset-0 z-[1700]"
+                className="fixed inset-0 z-[1900]"
                 onMouseDown={(e) => {
                   e.stopPropagation();
                   setOpen(false);

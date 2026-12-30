@@ -72,6 +72,35 @@ import { ToastStack } from './components/ToastStack.tsx';
 import type { ToastItem, ToastTone } from './components/ToastStack.tsx';
 import type { ConflictCardState, ConflictResolution } from './components/ConflictCard.tsx';
 import { TRIAGE_EASE, VIEW_TRANSITION } from './lib/motion.ts';
+import {
+  defaultAcademicsParams,
+  defaultProjectsParams,
+  parseRoute,
+  pushRoute,
+  readStorage,
+  replaceRoute,
+  writeStorage,
+} from './lib/router.ts';
+import type { AppRoute } from './lib/router.ts';
+
+const THEME_STORAGE_KEY = 'triage:theme';
+const SIDEBAR_STORAGE_KEY = 'triage:sidebarCollapsed';
+
+function getInitialRoute(): AppRoute {
+  if (typeof window === 'undefined') {
+    return {
+      view: 'today',
+      bucket: 'all',
+      debug: false,
+      noteId: null,
+      canvasId: null,
+      academics: defaultAcademicsParams(),
+      projects: defaultProjectsParams(),
+      file: null,
+    };
+  }
+  return parseRoute(window.location);
+}
 
 // Code-split heavy tabs & modals so initial bundle stays lean on i3-3217U
 const CanvasStudio = lazy(() => import('./components/CanvasStudio.tsx'));
@@ -82,9 +111,24 @@ const AiConsoleModal = lazy(() => import('./components/AiConsoleModal.tsx'));
 const AcademicsView = lazy(() => import('./components/AcademicsView.tsx'));
 
 export function App() {
-  const [theme, setTheme] = useState<'obsidian' | 'paper'>('obsidian');
-  const [view, setView] = useState<NavView>('today');
-  const [bucketFilter, setBucketFilter] = useState<'all' | Bucket>('all');
+  const initialRouteRef = useRef<AppRoute | null>(null);
+  if (initialRouteRef.current === null) {
+    initialRouteRef.current = getInitialRoute();
+  }
+  const initialRoute = initialRouteRef.current;
+
+  const [theme, setTheme] = useState<'obsidian' | 'paper'>(() =>
+    readStorage(THEME_STORAGE_KEY) === 'paper' ? 'paper' : 'obsidian'
+  );
+  const [routeState, setRouteState] = useState<AppRoute>(initialRoute);
+  const routeRef = useRef<AppRoute>(routeState);
+  routeRef.current = routeState;
+  const view = routeState.view;
+  const bucketFilter = routeState.bucket;
+  const activeNoteId = routeState.noteId;
+  const activeCanvasId = routeState.canvasId;
+  const debugMode = routeState.debug;
+
   const [items, setItems] = useState<Item[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -92,10 +136,9 @@ export function App() {
   const [pendingBlobs, setPendingBlobs] = useState<PendingBlobRecord[]>([]);
   const [rejectedOps, setRejectedOps] = useState<RejectedOpRecord[]>([]);
   const [stalledOps, setStalledOps] = useState<OutboxRecord[]>([]);
+  const [localDataLoaded, setLocalDataLoaded] = useState<boolean>(false);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
-  const [activeCanvasId, setActiveCanvasId] = useState<string | null>(null);
   const [lastSeq, setLastSeqState] = useState<number>(0);
   const [unsyncedCount, setUnsyncedCount] = useState<number>(0);
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -104,7 +147,11 @@ export function App() {
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [storagePersisted, setStoragePersisted] = useState<boolean>(false);
 
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const sidebarPrefRef = useRef<boolean>(readStorage(SIDEBAR_STORAGE_KEY) === '1');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    initialRoute.view === 'notes' || initialRoute.view === 'canvas' ? true : sidebarPrefRef.current
+  );
+  const canonicalizedRef = useRef<boolean>(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState<boolean>(false);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
@@ -133,10 +180,17 @@ export function App() {
   const conflictQueueRef = useRef<Promise<void>>(Promise.resolve());
   const conflictQueuedIdsRef = useRef<Set<string>>(new Set());
 
-  const debugMode = useMemo(() => {
-    if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('debug') === '1';
-  }, []);
+  const commitRoute = useCallback(
+    (updater: (prev: AppRoute) => AppRoute, mode: 'push' | 'replace' = 'push') => {
+      const next = updater(routeRef.current);
+      routeRef.current = next;
+      setRouteState(next);
+      if (mode === 'push') pushRoute(next);
+      else replaceRoute(next);
+      return next;
+    },
+    []
+  );
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id);
@@ -200,14 +254,47 @@ export function App() {
     };
   }, []);
 
-  // Sync theme attribute AND dynamic <meta name="theme-color">
+  // Sync theme attribute, localStorage preference, AND dynamic <meta name="theme-color">
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    writeStorage(THEME_STORAGE_KEY, theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
       meta.setAttribute('content', theme === 'obsidian' ? '#0f0e0d' : '#faf8f4');
     }
   }, [theme]);
+
+  // Listen for Browser Back/Forward without pushing duplicate history entries
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseRoute(window.location);
+      routeRef.current = parsed;
+      setRouteState(parsed);
+      setMobileMoreOpen(false);
+      if (parsed.view === 'notes' || parsed.view === 'canvas') {
+        setSidebarCollapsed(true);
+        setInspectorOpen(false);
+      } else {
+        setSidebarCollapsed(sidebarPrefRef.current);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Canonicalize bare `/` (or `/inbox` / `/academics` / unknown paths) ONLY after auth check settles
+  // so deep links are never wiped during checking or AuthGate login!
+  useEffect(() => {
+    const needsAuth = authStatus.mode === 'live' && !authStatus.authenticated && !offlineOverride;
+    if (authStatus.mode === 'checking' || needsAuth || canonicalizedRef.current) return;
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('drive') || params.has('inbox')) return;
+    canonicalizedRef.current = true;
+    const cleaned: AppRoute = { ...routeRef.current, isBareRoot: false, isUnknownPath: false };
+    routeRef.current = cleaned;
+    replaceRoute(cleaned);
+  }, [authStatus.mode, authStatus.authenticated, offlineOverride]);
 
   // Auto-close mobile nav drawer if window widens to desktop docked sidebar breakpoint
   useEffect(() => {
@@ -221,16 +308,36 @@ export function App() {
   }, []);
 
   // Auto-collapse main sidebar when entering Notes or Canvas to avoid double sidebars on 1366px
-  const navigateToView = useCallback((nextView: NavView) => {
-    setView(nextView);
-    setMobileMoreOpen(false);
-    if (nextView === 'notes' || nextView === 'canvas') {
-      setSidebarCollapsed(true);
-      setInspectorOpen(false);
-    } else {
-      setSidebarCollapsed(false);
-    }
-  }, []);
+  const navigateToView = useCallback(
+    (nextView: NavView) => {
+      commitRoute((prev) => ({
+        ...prev,
+        view: nextView,
+        file: prev.view === nextView ? prev.file : null,
+        projects:
+          nextView === 'projects' && prev.view === 'projects'
+            ? { ...prev.projects, projectId: null, dtab: 'overview' }
+            : prev.projects,
+        isBareRoot: false,
+        isUnknownPath: false,
+      }));
+      setMobileMoreOpen(false);
+      if (nextView === 'notes' || nextView === 'canvas') {
+        setSidebarCollapsed(true);
+        setInspectorOpen(false);
+      } else {
+        setSidebarCollapsed(sidebarPrefRef.current);
+      }
+    },
+    [commitRoute]
+  );
+
+  const handleFilterBucket = useCallback(
+    (nextBucket: 'all' | Bucket) => {
+      commitRoute((prev) => ({ ...prev, bucket: nextBucket }), 'replace');
+    },
+    [commitRoute]
+  );
 
   const reloadLocalState = useCallback(async () => {
     const [allItems, allNotes, allProjects, allCaptures, blobs, rejected, stalled, seq, pending] =
@@ -387,6 +494,7 @@ export function App() {
       }
       const drained = await drainPwaShareQueue();
       await reloadLocalState();
+      if (active) setLocalDataLoaded(true);
 
       if (active && typeof window !== 'undefined') {
         const params = new URLSearchParams(window.location.search);
@@ -395,17 +503,18 @@ export function App() {
           showToast('Google Drive connected with full access.', 'success');
           params.delete('drive');
           const clean = params.toString();
-          window.history.replaceState({}, '', clean ? `/?${clean}` : '/');
+          const pathname = window.location.pathname || '/today';
+          window.history.replaceState({ triageRoute: true }, '', clean ? `${pathname}?${clean}` : pathname);
         } else if (driveState === 'error') {
           const reason = params.get('reason') ?? 'unknown';
           showToast(`Could not connect Google Drive (${reason.replace(/_/g, ' ')}).`, 'error');
           params.delete('drive');
           params.delete('reason');
           const clean = params.toString();
-          window.history.replaceState({}, '', clean ? `/?${clean}` : '/');
+          const pathname = window.location.pathname || '/today';
+          window.history.replaceState({ triageRoute: true }, '', clean ? `${pathname}?${clean}` : pathname);
         }
         if (params.get('inbox') === 'shared') {
-          setView('attention');
           if (params.get('error') === '1') {
             showToast('Could not save the shared item. Please try sharing again.');
           } else {
@@ -415,18 +524,24 @@ export function App() {
                 : 'Shared item ready in Attention.'
             );
           }
-          params.delete('inbox');
-          params.delete('id');
-          params.delete('error');
-          const clean = params.toString();
-          window.history.replaceState({}, '', clean ? `/?${clean}` : '/');
+          commitRoute(
+            (prev) => ({
+              ...prev,
+              view: 'attention',
+              file: null,
+              isBareRoot: false,
+              isUnknownPath: false,
+            }),
+            'replace'
+          );
+          canonicalizedRef.current = true;
         }
       }
     })();
     return () => {
       active = false;
     };
-  }, [reloadLocalState, showToast]);
+  }, [reloadLocalState, showToast, commitRoute]);
 
   useEffect(() => {
     if (authStatus.mode === 'live' && authStatus.authenticated) {
@@ -645,7 +760,9 @@ export function App() {
     );
     await mutateLocalEntity('capture', capture.id, 'upsert', { triageState: 'approved' }, capture.version);
     await reloadLocalState();
-    setActiveNoteId(noteId);
+    const nextRoute: AppRoute = { ...routeRef.current, noteId };
+    routeRef.current = nextRoute;
+    setRouteState(nextRoute);
     showToast('Converted capture to note.');
     void syncWithServer();
   };
@@ -1420,7 +1537,7 @@ export function App() {
 
   return (
     <div
-      className="h-screen w-full overflow-hidden flex flex-col"
+      className="h-[100dvh] w-full overflow-hidden flex flex-col"
       style={{ backgroundColor: 'var(--t-bg)', color: 'var(--t-ink-1)' }}
     >
       {/* Unified Responsive Workspace Shell (<768px renders actual selected view + bottom nav!) */}
@@ -1440,7 +1557,7 @@ export function App() {
           mobileDrawerOpen={mobileDrawerOpen}
           onCloseMobileDrawer={() => setMobileDrawerOpen(false)}
           onChangeView={navigateToView}
-          onFilterBucket={setBucketFilter}
+          onFilterBucket={handleFilterBucket}
           onToggleTheme={() => setTheme((t) => (t === 'obsidian' ? 'paper' : 'obsidian'))}
           onOpenCommandPalette={() => setPaletteOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -1457,12 +1574,19 @@ export function App() {
               isOnline={isOnline}
               isSyncing={isSyncing}
               inspectorOpen={inspectorOpen}
-              onClearBucket={() => setBucketFilter('all')}
+              onClearBucket={() => handleFilterBucket('all')}
               onToggleSidebar={() => {
                 if (window.innerWidth < 1024) {
                   setMobileDrawerOpen((o) => !o);
                 } else {
-                  setSidebarCollapsed((c) => !c);
+                  setSidebarCollapsed((c) => {
+                    const next = !c;
+                    if (view !== 'notes' && view !== 'canvas') {
+                      sidebarPrefRef.current = next;
+                      writeStorage(SIDEBAR_STORAGE_KEY, next ? '1' : '0');
+                    }
+                    return next;
+                  });
                 }
               }}
               onToggleInspector={() => setInspectorOpen((o) => !o)}
@@ -1475,7 +1599,7 @@ export function App() {
             className={
               view === 'canvas' || view === 'notes'
                 ? 'flex-1 min-h-0 overflow-hidden'
-                : 'flex-1 min-h-0 overflow-y-auto subtle-scroll'
+                : 'flex-1 min-h-0 overflow-y-auto overflow-x-hidden subtle-scroll'
             }
           >
             <AnimatePresence mode="wait" initial={false}>
@@ -1578,11 +1702,20 @@ export function App() {
               >
                 <NotesPdfView
                   notes={notes}
+                  notesLoaded={localDataLoaded}
                   initialNoteId={activeNoteId}
+                  initialFile={routeState.view === 'notes' ? routeState.file : null}
+                  onSelectNote={(noteId, mode) =>
+                    commitRoute((prev) => ({ ...prev, view: 'notes', noteId }), mode ?? 'push')
+                  }
+                  onFileChange={(file, mode) =>
+                    commitRoute((prev) => ({ ...prev, file }), mode ?? 'push')
+                  }
                   onSaveNote={(note, patch) => void handleSaveNote(note, patch)}
                   onCreateNote={handleCreateNote}
                   onDeleteNote={(note) => void handleDeleteNote(note)}
                   onExportJson={() => void handleExportObsidianJson()}
+                  onNotify={(msg, tone) => showToast(msg, tone === 'warn' ? 'info' : tone ?? 'info')}
                 />
               </Suspense>
             )}
@@ -1597,10 +1730,14 @@ export function App() {
               >
                 <CanvasStudio
                   notes={notes}
+                  notesLoaded={localDataLoaded}
                   items={items}
                   projects={projects}
                   theme={theme}
                   initialCanvasId={activeCanvasId}
+                  onSelectCanvas={(canvasId, mode) =>
+                    commitRoute((prev) => ({ ...prev, view: 'canvas', canvasId }), mode ?? 'push')
+                  }
                   onCreateCanvas={handleCreateCanvas}
                   onSaveCanvasNote={handleSaveNote}
                   onDeleteCanvasNote={(note) => void handleDeleteNote(note)}
@@ -1610,10 +1747,22 @@ export function App() {
                       navigateToView('today');
                       setInspectorOpen(true);
                     } else if (entityType === 'note') {
-                      setActiveNoteId(entityId);
-                      navigateToView('notes');
+                      commitRoute((prev) => ({ ...prev, view: 'notes', noteId: entityId, file: null }));
+                      setSidebarCollapsed(true);
+                      setInspectorOpen(false);
                     } else {
-                      navigateToView('projects');
+                      commitRoute((prev) => ({
+                        ...prev,
+                        view: 'projects',
+                        file: null,
+                        projects: {
+                          ...prev.projects,
+                          projectId: entityId,
+                          ptab: 'directory',
+                          dtab: 'overview',
+                        },
+                      }));
+                      setSidebarCollapsed(sidebarPrefRef.current);
                     }
                   }}
                 />
@@ -1629,6 +1778,19 @@ export function App() {
                 }
               >
                 <AcademicsView
+                  routeParams={routeState.academics}
+                  initialFile={routeState.view === 'academics' ? routeState.file : null}
+                  onRouteChange={(nextAcademics, nextFile, mode) =>
+                    commitRoute(
+                      (prev) => ({
+                        ...prev,
+                        view: 'academics',
+                        academics: nextAcademics,
+                        file: nextFile !== undefined ? nextFile : prev.file,
+                      }),
+                      mode ?? 'push'
+                    )
+                  }
                   onNotify={(msg, tone) => showToast(msg, tone === 'warn' ? 'info' : tone ?? 'info')}
                 />
               </Suspense>
@@ -1639,13 +1801,22 @@ export function App() {
                 projects={projects}
                 items={items}
                 notes={notes}
+                routeParams={routeState.projects}
+                projectsLoaded={localDataLoaded}
+                onRouteChange={(nextProjects, mode) =>
+                  commitRoute(
+                    (prev) => ({ ...prev, view: 'projects', file: null, projects: nextProjects }),
+                    mode ?? 'push'
+                  )
+                }
                 onCreateProject={(input) => void handleCreateProject(input)}
                 onUpdateProject={(project, patch) => void handleUpdateProject(project, patch)}
                 onDeleteProject={(project) => void handleDeleteProject(project)}
                 onImportStarterRepos={handleImportStarterRepos}
                 onOpenNote={(noteId) => {
-                  setActiveNoteId(noteId);
-                  navigateToView('notes');
+                  commitRoute((prev) => ({ ...prev, view: 'notes', noteId, file: null }));
+                  setSidebarCollapsed(true);
+                  setInspectorOpen(false);
                 }}
                 onCreateNoteForProject={handleCreateNoteForProject}
                 onCreateTaskForProject={(project, title) => void handleCreateTaskForProject(project, title)}
@@ -1757,7 +1928,7 @@ export function App() {
 
       {/* Persistent Mobile Bottom Navigation (<768px) — ALL 4 tabs switch real views! */}
       <nav
-        className="flex md:hidden px-4 pt-1.5 pb-3 items-center justify-between shrink-0"
+        className="flex md:hidden px-4 pt-1.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] items-center justify-between shrink-0"
         style={{
           backgroundColor: 'var(--t-sidebar)',
           borderTop: '1px solid var(--t-line)',
@@ -1767,6 +1938,7 @@ export function App() {
         <button
           type="button"
           onClick={() => navigateToView('today')}
+          aria-current={view === 'today' ? 'page' : undefined}
           className="min-w-[52px] min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px]"
           style={{ color: view === 'today' ? 'var(--t-ink-1)' : 'var(--t-ink-3)' }}
         >
@@ -1777,6 +1949,7 @@ export function App() {
         <button
           type="button"
           onClick={() => navigateToView('attention')}
+          aria-current={view === 'attention' ? 'page' : undefined}
           className="min-w-[52px] min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px] relative"
           style={{ color: view === 'attention' ? 'var(--t-ink-1)' : 'var(--t-ink-3)' }}
         >
@@ -1806,6 +1979,7 @@ export function App() {
         <button
           type="button"
           onClick={() => navigateToView('notes')}
+          aria-current={view === 'notes' ? 'page' : undefined}
           className="min-w-[52px] min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px]"
           style={{ color: view === 'notes' ? 'var(--t-ink-1)' : 'var(--t-ink-3)' }}
         >
@@ -1868,12 +2042,14 @@ export function App() {
           setInspectorOpen(true);
         }}
         onOpenNote={(id) => {
-          setActiveNoteId(id);
-          navigateToView('notes');
+          commitRoute((prev) => ({ ...prev, view: 'notes', noteId: id, file: null }));
+          setSidebarCollapsed(true);
+          setInspectorOpen(false);
         }}
         onOpenCanvas={(id) => {
-          setActiveCanvasId(id);
-          navigateToView('canvas');
+          commitRoute((prev) => ({ ...prev, view: 'canvas', canvasId: id, file: null }));
+          setSidebarCollapsed(true);
+          setInspectorOpen(false);
         }}
         onOpenCapture={() => setCaptureOpen(true)}
         onOpenAiConsole={(txt) => {

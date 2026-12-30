@@ -43,6 +43,7 @@ body,
 
   /* Surgical Burnished Brass: Today line, Attention dot, milestone diamond, :focus-visible ring */
   --t-accent: #dbb26b;
+  --t-accent-fg: #11100e;
   --t-ok: #52c08c;
   --t-warn: #dfa056;
   --t-danger: #e27a74;
@@ -81,6 +82,7 @@ body,
   --t-primary-fg: #faf8f4;
 
   --t-accent: #825812;
+  --t-accent-fg: #faf8f4;
   --t-ok: #1b734a;
   --t-warn: #9c5b14;
   --t-danger: #b03632;

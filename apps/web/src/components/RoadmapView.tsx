@@ -523,7 +523,7 @@ export function RoadmapView({
                                 const nextCol = KANBAN_COLUMNS[nextIdx];
                                 if (nextCol) onUpdateStatus(item, nextCol.id);
                               }}
-                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded row-hover flex items-center gap-0.5 cursor-pointer"
+                              className="opacity-75 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded row-hover flex items-center gap-0.5 cursor-pointer"
                               style={{ color: 'var(--t-ink-2)' }}
                               title="Move to next stage"
                               aria-label="Move to next stage"
