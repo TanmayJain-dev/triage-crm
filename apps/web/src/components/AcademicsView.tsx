@@ -56,11 +56,13 @@ import type {
   AcademicsConfig,
   AttendanceData,
   ExamResultsData,
+  InternalMarksData,
   PortalStatus,
   RagSearchResult,
   SemesterConfig,
 } from '../lib/academics.ts';
 import type { ViewableDriveFile } from './UniversalFileViewer.tsx';
+import { ResultsAnalytics } from './ResultsAnalytics.tsx';
 import { TRIAGE_EASE, VIEW_TRANSITION } from '../lib/motion.ts';
 
 const UniversalFileViewer = lazy(() => import('./UniversalFileViewer.tsx'));
@@ -247,8 +249,9 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
   const [emPass, setEmPass] = useState('');
   const [emSaving, setEmSaving] = useState(false);
 
-  // Results + Human-solved CAPTCHA modal
+  // Results + Internal Marks + Human-solved CAPTCHA modal
   const [results, setResults] = useState<ExamResultsData | null>(null);
+  const [internalMarks, setInternalMarks] = useState<InternalMarksData | null>(null);
   const [captchaOpen, setCaptchaOpen] = useState(false);
   const [captchaImg, setCaptchaImg] = useState<string | null>(null);
   const [captchaInput, setCaptchaInput] = useState('');
@@ -259,7 +262,6 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
   const [ewPass, setEwPass] = useState('');
   const [ewSaving, setEwSaving] = useState(false);
   const [showEwCredOverride, setShowEwCredOverride] = useState(false);
-  const [expandedSem, setExpandedSem] = useState<number | null>(null);
 
   // Boot fetch
   useEffect(() => {
@@ -274,10 +276,11 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
       setDriveConnected(drv.connected);
       setPortalStatus(portals);
       setIndexStats(stats);
-      if (cachedRes) {
-        setResults(cachedRes);
-        const latest = cachedRes.semesters[cachedRes.semesters.length - 1];
-        if (latest) setExpandedSem(latest.semester);
+      if (cachedRes.result) {
+        setResults(cachedRes.result);
+      }
+      if (cachedRes.internalMarks) {
+        setInternalMarks(cachedRes.internalMarks);
       }
       if (portals?.edumarshal.configured) {
         void fetchAttendance(false).then((r) => {
@@ -726,11 +729,15 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
       setEwPass('');
     }
     setResults(res.result);
-    const latest = res.result.semesters[res.result.semesters.length - 1];
-    if (latest) setExpandedSem(latest.semester);
+    if (res.internalMarks) setInternalMarks(res.internalMarks);
     setCaptchaOpen(false);
     setRoute({ kind: 'results' });
-    onNotify?.('Results updated and cached offline.', 'success');
+    onNotify?.(
+      res.internalMarks?.available
+        ? 'Results & live Internal Marks updated and cached offline.'
+        : 'Results updated and cached offline.',
+      'success'
+    );
   };
 
   const activeSemester =
@@ -2022,105 +2029,13 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
             transition={VIEW_TRANSITION}
             className="space-y-5"
           >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-[20px] font-semibold tracking-[-0.02em]">GGSIPU Results</h2>
-                <p className="text-xs" style={{ color: 'var(--t-ink-3)' }}>
-                  {results
-                    ? `${results.student.name} · ${results.student.rollNumber}`
-                    : 'Your encrypted ExamWeb credentials stay on the server; you only enter the CAPTCHA.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void openResultsCaptchaModal()}
-                className="h-8 px-3.5 rounded-[7px] flex items-center gap-1.5 text-xs font-medium cursor-pointer"
-                style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
-              >
-                <RefreshCw size={12} strokeWidth={1.6} />
-                <span>Fetch latest results</span>
-              </button>
-            </div>
-
-            {results && (
-              <div className="space-y-4">
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  <div className="p-4 rounded-[10px]" style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}>
-                    <div className="text-[11px]" style={{ color: 'var(--t-ink-3)' }}>CGPA</div>
-                    <div className="text-[24px] font-semibold font-mono-num mt-1" style={{ color: 'var(--t-accent)' }}>
-                      {results.overall.cgpa ?? '—'}
-                    </div>
-                  </div>
-                  <div className="p-4 rounded-[10px]" style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}>
-                    <div className="text-[11px]" style={{ color: 'var(--t-ink-3)' }}>Credits</div>
-                    <div className="text-[24px] font-semibold font-mono-num mt-1">{results.overall.totalCredits}</div>
-                  </div>
-                  <div className="p-4 rounded-[10px] col-span-2 sm:col-span-1" style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}>
-                    <div className="text-[11px]" style={{ color: 'var(--t-ink-3)' }}>Semesters</div>
-                    <div className="text-[24px] font-semibold font-mono-num mt-1">{results.semesters.length}</div>
-                  </div>
-                </div>
-
-                <div className="space-y-3">
-                  {results.semesters.map((sem) => {
-                    const open = expandedSem === sem.semester;
-                    return (
-                      <div
-                        key={sem.semester}
-                        className="rounded-[12px] overflow-hidden"
-                        style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setExpandedSem(open ? null : sem.semester)}
-                          className="w-full px-5 py-3.5 flex items-center justify-between row-hover cursor-pointer"
-                        >
-                          <span className="text-[14px] font-semibold">Semester {sem.semester}</span>
-                          <span className="text-xs font-mono-num flex items-center gap-3" style={{ color: 'var(--t-ink-2)' }}>
-                            <span>{sem.credits} cr</span>
-                            <span style={{ color: 'var(--t-accent)' }}>SGPA {sem.sgpa ?? '—'}</span>
-                            <ChevronRight size={14} className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />
-                          </span>
-                        </button>
-                        {open && (
-                          <div className="overflow-x-auto subtle-scroll" style={{ borderTop: '1px solid var(--t-line)' }}>
-                            <table className="w-full text-left text-xs min-w-[540px]">
-                              <thead>
-                                <tr style={{ color: 'var(--t-ink-3)', borderBottom: '1px solid var(--t-line)' }}>
-                                  <th className="py-2 px-4 font-medium">Paper</th>
-                                  <th className="py-2 px-2 font-medium text-right">Int</th>
-                                  <th className="py-2 px-2 font-medium text-right">Ext</th>
-                                  <th className="py-2 px-2 font-medium text-right">Total</th>
-                                  <th className="py-2 px-4 font-medium text-right">Grade</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y" style={{ borderColor: 'var(--t-line)' }}>
-                                {sem.subjects.map((sub) => (
-                                  <tr key={sub.paperCode}>
-                                    <td className="py-2.5 px-4">
-                                      <div className="font-medium">{sub.paperTitle}</div>
-                                      <div className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
-                                        {sub.paperCode} {sub.credits ? `· ${sub.credits} cr` : ''}
-                                      </div>
-                                    </td>
-                                    <td className="py-2.5 px-2 text-right font-mono-num">{sub.internal}</td>
-                                    <td className="py-2.5 px-2 text-right font-mono-num">{sub.external}</td>
-                                    <td className="py-2.5 px-2 text-right font-mono-num font-medium">{sub.total ?? '—'}</td>
-                                    <td className="py-2.5 px-4 text-right font-mono-num font-semibold" style={{ color: sub.passed === false ? 'var(--t-danger)' : 'var(--t-accent)' }}>
-                                      {sub.grade ?? '—'}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+            <ResultsAnalytics
+              results={results}
+              internalMarks={internalMarks}
+              onInternalMarksSaved={(data) => setInternalMarks(data)}
+              onOpenCaptchaFetch={() => void openResultsCaptchaModal()}
+              onNotify={onNotify}
+            />
 
             <form
               onSubmit={(e) => void handleSaveExamWebCreds(e)}
@@ -2132,7 +2047,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                 <span>
                   {portalStatus?.examweb.configured
                     ? `Update ExamWeb login (saved for ${portalStatus.examweb.username})`
-                    : 'Save GGSIPU ExamWeb credentials (encrypted)'}
+                    : 'Save GGSIPU ExamWeb credentials'}
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">

@@ -64,6 +64,25 @@ export interface ExamResultSubject {
   passed: boolean | null;
 }
 
+export interface InternalMarkRow {
+  paperCode: string;
+  paperTitle: string;
+  credits: number;
+  semester: number;
+  internal: number;
+  maxInternal: number;
+  maxTotal: number;
+  source?: 'examweb' | 'manual';
+}
+
+export interface InternalMarksData {
+  available: boolean;
+  windowLabel: string;
+  semester: number;
+  rows: InternalMarkRow[];
+  updatedAt: string;
+}
+
 export interface ExamResultsData {
   student: {
     rollNumber: string;
@@ -74,14 +93,27 @@ export interface ExamResultsData {
   };
   overall: {
     totalCredits: number;
+    earnedCredits?: number;
+    totalCreditPoints?: number;
+    totalMarks?: number;
+    maxMarks?: number;
+    percentage?: number | null;
     cgpa: number | null;
+    division?: string | null;
+    backlogCount?: number;
+    gradeDistribution?: Record<string, number>;
   };
   semesters: Array<{
     semester: number;
     credits: number;
+    totalMarks?: number;
+    maxMarks?: number;
+    percentage?: number | null;
     sgpa: number | null;
+    cumulativeCgpa?: number | null;
     subjects: ExamResultSubject[];
   }>;
+  internalMarksAvailable?: boolean;
   updatedAt: string;
 }
 
@@ -264,14 +296,39 @@ export async function fetchAttendance(
   }
 }
 
-export async function fetchCachedResults(): Promise<ExamResultsData | null> {
+export async function fetchCachedResults(): Promise<{
+  result: ExamResultsData | null;
+  internalMarks: InternalMarksData | null;
+}> {
   try {
     const res = await fetch('/api/academics/results', { credentials: 'include' });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { result: ExamResultsData | null };
-    return data.result;
+    if (!res.ok) return { result: null, internalMarks: null };
+    const data = (await res.json()) as {
+      result?: ExamResultsData | null;
+      internalMarks?: InternalMarksData | null;
+    };
+    return { result: data.result ?? null, internalMarks: data.internalMarks ?? null };
   } catch {
-    return null;
+    return { result: null, internalMarks: null };
+  }
+}
+
+export async function saveInternalMarks(
+  semester: number,
+  rows: InternalMarkRow[]
+): Promise<{ ok: boolean; internalMarks?: InternalMarksData }> {
+  try {
+    const res = await fetch('/api/academics/internal-marks', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ semester, rows }),
+    });
+    if (!res.ok) return { ok: false };
+    const data = (await res.json()) as { internalMarks?: InternalMarksData };
+    return { ok: true, internalMarks: data.internalMarks };
+  } catch {
+    return { ok: false };
   }
 }
 
@@ -297,7 +354,13 @@ export async function submitExamWebCaptcha(input: {
   captcha: string;
   username?: string;
   password?: string;
-}): Promise<{ ok: boolean; result?: ExamResultsData; error?: string; message?: string }> {
+}): Promise<{
+  ok: boolean;
+  result?: ExamResultsData;
+  internalMarks?: InternalMarksData | null;
+  error?: string;
+  message?: string;
+}> {
   try {
     const res = await fetch('/api/academics/examweb/fetch', {
       method: 'POST',
@@ -307,11 +370,12 @@ export async function submitExamWebCaptcha(input: {
     });
     const data = (await res.json().catch(() => ({}))) as {
       result?: ExamResultsData;
+      internalMarks?: InternalMarksData | null;
       error?: string;
       message?: string;
     };
     if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}`, message: data.message };
-    return { ok: true, result: data.result };
+    return { ok: true, result: data.result, internalMarks: data.internalMarks ?? null };
   } catch {
     return { ok: false, error: 'OFFLINE' };
   }

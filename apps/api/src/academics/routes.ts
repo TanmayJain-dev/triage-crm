@@ -296,11 +296,215 @@ const IndexFileSchema = z.object({
   modifiedTime: z.string().max(80).nullable().optional(),
 });
 
+const InternalMarkRowSchema = z.object({
+  paperCode: z.string().min(1).max(24),
+  paperTitle: z.string().min(1).max(120),
+  credits: z.number().min(0).max(12).default(4),
+  semester: z.number().int().min(1).max(12).default(3),
+  internal: z.number().min(0).max(100),
+  maxInternal: z.number().min(1).max(100).default(40),
+  maxTotal: z.number().min(1).max(200).default(100),
+});
+
+const SaveInternalMarksSchema = z.object({
+  semester: z.number().int().min(1).max(12).default(3),
+  rows: z.array(InternalMarkRowSchema).max(30),
+});
+
 const ExamWebFetchSchema = z.object({
   captcha: z.string().min(1).max(20),
   username: z.string().max(80).optional(),
   password: z.string().max(200).optional(),
 });
+
+interface InternalMarkRow {
+  paperCode: string;
+  paperTitle: string;
+  credits: number;
+  semester: number;
+  internal: number;
+  maxInternal: number;
+  maxTotal: number;
+  source: 'examweb' | 'manual';
+}
+
+interface InternalMarksPayload {
+  available: boolean;
+  windowLabel: string;
+  semester: number;
+  rows: InternalMarkRow[];
+  updatedAt: string;
+}
+
+function stripTags(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#39;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function discoverInternalMarksUrl(homeHtml: string): string | null {
+  // Match <a href="...">Internal Marks</a> or button/onclick referencing internal marks
+  const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = anchorRe.exec(homeHtml)) !== null) {
+    const href = (m[1] ?? '').trim();
+    const label = stripTags(m[2] ?? '');
+    if (/internal/i.test(label) || /internal/i.test(href)) {
+      if (href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:')) {
+        try {
+          const url = new URL(href, 'https://examweb.ggsipu.ac.in/web/student/');
+          if (url.origin === 'https://examweb.ggsipu.ac.in') return url.toString();
+        } catch {
+          // ignore malformed href
+        }
+      }
+    }
+  }
+  const onclickRe = /["'](\/web\/student\/[^"']*internal[^"']*)["']/i;
+  const om = homeHtml.match(onclickRe);
+  if (om?.[1]) {
+    try {
+      const url = new URL(om[1], 'https://examweb.ggsipu.ac.in');
+      if (url.origin === 'https://examweb.ggsipu.ac.in') return url.toString();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function parseInternalMarksPayload(rawText: string, defaultSem: number): InternalMarkRow[] {
+  const rows: InternalMarkRow[] = [];
+  // 1) Try JSON first
+  try {
+    const parsed = JSON.parse(rawText) as unknown;
+    let list: unknown[] = [];
+    if (Array.isArray(parsed)) {
+      list = parsed;
+    } else if (parsed && typeof parsed === 'object') {
+      const obj = parsed as Record<string, unknown>;
+      if (typeof obj['message'] === 'string') {
+        const inner = JSON.parse(obj['message']) as unknown;
+        if (Array.isArray(inner)) list = inner;
+        else if (inner && typeof inner === 'object') {
+          const innerObj = inner as Record<string, unknown>;
+          for (const v of Object.values(innerObj)) {
+            if (Array.isArray(v)) {
+              list = v;
+              break;
+            }
+          }
+        }
+      } else {
+        for (const v of Object.values(obj)) {
+          if (Array.isArray(v)) {
+            list = v;
+            break;
+          }
+        }
+      }
+    }
+    for (const item of list) {
+      if (Array.isArray(item) && item.length >= 3) {
+        const codeRaw = String(item[1] ?? item[0] ?? '').trim().toUpperCase();
+        const code = normalizePaperCode(codeRaw);
+        const title = String(item[2] ?? item[1] ?? code).trim();
+        const scoreStr = String(item[3] ?? item[item.length - 1] ?? '').trim();
+        const score = /^\d+(\.\d+)?$/.test(scoreStr) ? Number(scoreStr) : null;
+        if (score !== null && /[A-Z]{2,}/.test(code)) {
+          rows.push({
+            paperCode: code,
+            paperTitle: title.slice(0, 120),
+            credits: OFFICIAL_CREDITS_MAP[code] ?? OFFICIAL_CREDITS_MAP[codeRaw] ?? 4,
+            semester: /^\d+$/.test(String(item[0] ?? '')) ? Number(item[0]) : defaultSem,
+            internal: score,
+            maxInternal: 40,
+            maxTotal: 100,
+            source: 'examweb',
+          });
+        }
+      } else if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        const codeRaw = String(rec['paperCode'] ?? rec['papercode'] ?? rec['code'] ?? rec['subcode'] ?? '').trim().toUpperCase();
+        const code = normalizePaperCode(codeRaw);
+        const title = String(rec['paperTitle'] ?? rec['subject'] ?? rec['subname'] ?? rec['papername'] ?? code).trim();
+        const scoreRaw = rec['internal'] ?? rec['intmarks'] ?? rec['marks'] ?? rec['tce'] ?? rec['score'];
+        const score = typeof scoreRaw === 'number' ? scoreRaw : /^\d+(\.\d+)?$/.test(String(scoreRaw ?? '').trim()) ? Number(scoreRaw) : null;
+        if (code && score !== null) {
+          rows.push({
+            paperCode: code,
+            paperTitle: title.slice(0, 120),
+            credits: OFFICIAL_CREDITS_MAP[code] ?? OFFICIAL_CREDITS_MAP[codeRaw] ?? 4,
+            semester: Number(rec['semester'] ?? rec['sem'] ?? defaultSem) || defaultSem,
+            internal: score,
+            maxInternal: Number(rec['maxInternal'] ?? rec['maxmarks'] ?? 40) || 40,
+            maxTotal: 100,
+            source: 'examweb',
+          });
+        }
+      }
+    }
+    if (rows.length > 0) return rows;
+  } catch {
+    // Fall through to HTML table parser
+  }
+
+  // 2) Parse HTML <table> rows cleanly
+  const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  let trMatch: RegExpExecArray | null;
+  while ((trMatch = trRe.exec(rawText)) !== null) {
+    const rowHtml = trMatch[1] ?? '';
+    if (/<th\b/i.test(rowHtml)) continue;
+    const cells: string[] = [];
+    const tdRe = /<td\b[^>]*>([\s\S]*?)<\/td>/gi;
+    let tdMatch: RegExpExecArray | null;
+    while ((tdMatch = tdRe.exec(rowHtml)) !== null) {
+      cells.push(stripTags(tdMatch[1] ?? ''));
+    }
+    if (cells.length < 3) continue;
+    const codeIdx = cells.findIndex((cell) => /^[A-Z]{2,4}-?\d{3}$/i.test(cell.trim()));
+    if (codeIdx === -1) continue;
+    const rawCode = (cells[codeIdx] ?? '').trim().toUpperCase();
+    const paperCode = normalizePaperCode(rawCode);
+    const paperTitle = (cells[codeIdx + 1] ?? paperCode).trim() || paperCode;
+    // Pick the first numeric cell after the title (or "34/40" format)
+    let internal: number | null = null;
+    let maxInternal = 40;
+    for (let i = codeIdx + 2; i < cells.length; i++) {
+      const val = (cells[i] ?? '').trim();
+      const frac = val.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+)$/);
+      if (frac) {
+        internal = Number(frac[1]);
+        maxInternal = Number(frac[2]) || 40;
+        break;
+      }
+      if (/^\d+(?:\.\d+)?$/.test(val) && Number(val) <= 100) {
+        internal = Number(val);
+        break;
+      }
+    }
+    if (internal === null) continue;
+    const semCandidate = codeIdx > 0 && /^\d+$/.test((cells[0] ?? '').trim()) ? Number(cells[0]) : defaultSem;
+    rows.push({
+      paperCode,
+      paperTitle: paperTitle.slice(0, 120),
+      credits: OFFICIAL_CREDITS_MAP[paperCode] ?? OFFICIAL_CREDITS_MAP[rawCode] ?? 4,
+      semester: semCandidate >= 1 && semCandidate <= 12 ? semCandidate : defaultSem,
+      internal,
+      maxInternal,
+      maxTotal: 100,
+      source: 'examweb',
+    });
+  }
+  return rows;
+}
 
 function inferDocType(name: string, mimeType: string): string {
   const lower = name.toLowerCase();
@@ -645,12 +849,65 @@ academicsRoutes.get('/attendance', async (c) => {
 academicsRoutes.get('/results', async (c) => {
   const data = await withRequestPgClient(c, async (client) => {
     await ensureAcademicsSchema(client);
-    const res = await client.query<{ payload: unknown; updated_at: Date | string }>(
-      `SELECT payload, updated_at FROM academic_cache WHERE key = 'examweb_results'`
+    const res = await client.query<{ key: string; payload: unknown }>(
+      `SELECT key, payload FROM academic_cache WHERE key IN ('examweb_results', 'examweb_internal_marks')`
+    );
+    let result: unknown = null;
+    let internalMarks: unknown = null;
+    for (const row of res.rows) {
+      if (row.key === 'examweb_results') result = row.payload;
+      if (row.key === 'examweb_internal_marks') internalMarks = row.payload;
+    }
+    return { result, internalMarks };
+  });
+  return c.json(data);
+});
+
+academicsRoutes.get('/internal-marks', async (c) => {
+  const data = await withRequestPgClient(c, async (client) => {
+    await ensureAcademicsSchema(client);
+    const res = await client.query<{ payload: unknown }>(
+      `SELECT payload FROM academic_cache WHERE key = 'examweb_internal_marks'`
     );
     return res.rows[0]?.payload ?? null;
   });
-  return c.json({ result: data });
+  return c.json({ internalMarks: data });
+});
+
+academicsRoutes.put('/internal-marks', async (c) => {
+  const parsed = SaveInternalMarksSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'INVALID_INTERNAL_MARKS' }, 400);
+
+  const payload: InternalMarksPayload = {
+    available: false,
+    windowLabel: 'Saved manually (ready for target simulation)',
+    semester: parsed.data.semester,
+    rows: parsed.data.rows.map((r) => ({
+      ...r,
+      paperCode: normalizePaperCode(r.paperCode),
+      source: 'manual',
+    })),
+    updatedAt: new Date().toISOString(),
+  };
+
+  await withRequestPgClient(c, async (client) => {
+    await ensureAcademicsSchema(client);
+    const prevRes = await client.query<{ payload: Partial<InternalMarksPayload> }>(
+      `SELECT payload FROM academic_cache WHERE key = 'examweb_internal_marks'`
+    );
+    if (prevRes.rows[0]?.payload?.available) {
+      payload.available = true;
+      payload.windowLabel = prevRes.rows[0].payload.windowLabel ?? 'Live on ExamWeb';
+    }
+    await client.query(
+      `INSERT INTO academic_cache (key, payload, updated_at)
+       VALUES ('examweb_internal_marks', $1::jsonb, now())
+       ON CONFLICT (key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = now()`,
+      [JSON.stringify(payload)]
+    );
+  });
+
+  return c.json({ ok: true, internalMarks: payload });
 });
 
 academicsRoutes.post('/examweb/captcha', async (c) => {
@@ -851,6 +1108,39 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
     }
   }
 
+  // Check studenthome HTML for GGSIPU's seasonal "Internal Marks" button before it closes
+  const discoveredInternalUrl = discoverInternalMarksUrl(loginText);
+  let liveInternalMarks: InternalMarksPayload | null = null;
+  if (discoveredInternalUrl) {
+    try {
+      const intRes = await fetch(discoveredInternalUrl, {
+        headers: {
+          Cookie: `JSESSIONID=${activeJsid}`,
+          Referer: 'https://examweb.ggsipu.ac.in/web/student/studenthome',
+          Accept: 'text/html,application/json,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'User-Agent': browserUa,
+        },
+      });
+      if (intRes.ok) {
+        const intText = await intRes.text();
+        const parsedRows = parseInternalMarksPayload(intText, 3);
+        if (parsedRows.length > 0) {
+          const maxSem = parsedRows.reduce((acc, r) => Math.max(acc, r.semester), 1);
+          liveInternalMarks = {
+            available: true,
+            windowLabel: 'Internal Marks window is currently open on ExamWeb',
+            semester: maxSem,
+            rows: parsedRows,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+      }
+    } catch {
+      // Non-fatal — still return official marksheets cleanly
+    }
+  }
+
   const searchRes = await fetch('https://examweb.ggsipu.ac.in/web/student/search?flag=2&euno=100', {
     headers: {
       Cookie: `JSESSIONID=${activeJsid}`,
@@ -941,27 +1231,66 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
   }
 
   let totalCredits = 0;
+  let earnedCredits = 0;
   let totalCreditPoints = 0;
+  let overallMarks = 0;
+  let overallMaxMarks = 0;
+  let backlogCount = 0;
+  const gradeDistribution: Record<string, number> = { O: 0, 'A+': 0, A: 0, 'B+': 0, B: 0, C: 0, P: 0, F: 0 };
+
   const semesters = Array.from(semMap.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([semester, subjects]) => {
       let semCredits = 0;
       let semPoints = 0;
+      let semMarks = 0;
+      let semMaxMarks = 0;
       for (const s of subjects) {
+        if (s.total !== null) {
+          semMarks += s.total;
+          semMaxMarks += 100;
+        }
+        if (s.grade && s.grade in gradeDistribution) {
+          gradeDistribution[s.grade] = (gradeDistribution[s.grade] ?? 0) + 1;
+        }
+        if (s.passed === false || s.grade === 'F') {
+          backlogCount += 1;
+        }
         if (s.credits !== null && s.gradePoint !== null) {
           semCredits += s.credits;
           semPoints += s.credits * s.gradePoint;
+          if (s.passed !== false) earnedCredits += s.credits;
         }
       }
       totalCredits += semCredits;
       totalCreditPoints += semPoints;
+      overallMarks += semMarks;
+      overallMaxMarks += semMaxMarks;
+      const cumulativeCgpa =
+        totalCredits > 0 ? Math.round((totalCreditPoints / totalCredits) * 100) / 100 : null;
       return {
         semester,
         credits: semCredits,
+        totalMarks: semMarks,
+        maxMarks: semMaxMarks,
+        percentage: semMaxMarks > 0 ? Math.round((semMarks / semMaxMarks) * 1000) / 10 : null,
         sgpa: semCredits > 0 ? Math.round((semPoints / semCredits) * 100) / 100 : null,
+        cumulativeCgpa,
         subjects,
       };
     });
+
+  const cgpaVal = totalCredits > 0 ? Math.round((totalCreditPoints / totalCredits) * 100) / 100 : null;
+  const overallPct =
+    overallMaxMarks > 0 ? Math.round((overallMarks / overallMaxMarks) * 1000) / 10 : null;
+  const division =
+    cgpaVal === null
+      ? null
+      : cgpaVal >= 7.5
+        ? 'First Division with Distinction'
+        : cgpaVal >= 6.5
+          ? 'First Division'
+          : 'Second Division';
 
   const payload = {
     student: {
@@ -973,11 +1302,22 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
     },
     overall: {
       totalCredits,
-      cgpa: totalCredits > 0 ? Math.round((totalCreditPoints / totalCredits) * 100) / 100 : null,
+      earnedCredits,
+      totalCreditPoints,
+      totalMarks: overallMarks,
+      maxMarks: overallMaxMarks,
+      percentage: overallPct,
+      cgpa: cgpaVal,
+      division,
+      backlogCount,
+      gradeDistribution,
     },
     semesters,
+    internalMarksAvailable: Boolean(discoveredInternalUrl),
     updatedAt: new Date().toISOString(),
   };
+
+  let savedInternalMarks: InternalMarksPayload | null = liveInternalMarks;
 
   await withRequestPgClient(c, async (client) => {
     await ensureAcademicsSchema(client);
@@ -987,9 +1327,34 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
        ON CONFLICT (key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = now()`,
       [JSON.stringify(payload)]
     );
+    if (liveInternalMarks) {
+      await client.query(
+        `INSERT INTO academic_cache (key, payload, updated_at)
+         VALUES ('examweb_internal_marks', $1::jsonb, now())
+         ON CONFLICT (key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = now()`,
+        [JSON.stringify(liveInternalMarks)]
+      );
+    } else {
+      // Mark window closed without wiping archived internal marks history!
+      const prevRes = await client.query<{ payload: InternalMarksPayload }>(
+        `SELECT payload FROM academic_cache WHERE key = 'examweb_internal_marks'`
+      );
+      const prev = prevRes.rows[0]?.payload;
+      if (prev) {
+        savedInternalMarks = {
+          ...prev,
+          available: false,
+          windowLabel: 'Internal Marks button not currently active on ExamWeb (showing saved history)',
+        };
+        await client.query(
+          `UPDATE academic_cache SET payload = $1::jsonb, updated_at = now() WHERE key = 'examweb_internal_marks'`,
+          [JSON.stringify(savedInternalMarks)]
+        );
+      }
+    }
   });
 
-  return c.json({ ok: true, result: payload });
+  return c.json({ ok: true, result: payload, internalMarks: savedInternalMarks });
 });
 
 academicsRoutes.get('/index-stats', async (c) => {
