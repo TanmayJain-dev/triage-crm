@@ -77,6 +77,10 @@ export function AiConsoleModal({
 
     try {
       if (mode === 'live') {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setExecError('Offline — AI triage needs an internet connection. Reconnect and try again.');
+          return;
+        }
         // FAIL CLOSED in live mode: never silently swap in hardcoded demo data!
         const res = await apiProposeAi(rawText, userPrompt, previewHash);
         if (!res.ok || !res.data) {

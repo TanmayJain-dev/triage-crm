@@ -17,6 +17,14 @@ import {
 import type { OutboxRecord, RejectedOpRecord } from '../db/dexie.ts';
 import { disconnectDrive, getDriveStatus, startDriveConnect } from '../lib/drive.ts';
 import type { DriveStatus } from '../lib/drive.ts';
+import {
+  clearFileCache,
+  formatCacheBytes,
+  getFileCacheStats,
+  getLocalCompanionStatus,
+  triggerLocalSync,
+} from '../lib/fileCache.ts';
+import type { LocalCompanionStatus } from '../lib/fileCache.ts';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -67,11 +75,16 @@ export function SettingsDrawer({
   const [confirmDisconnectDrive, setConfirmDisconnectDrive] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [cacheStats, setCacheStats] = useState<{ count: number; bytes: number; maxBytes: number } | null>(null);
+  const [localStatus, setLocalStatus] = useState<LocalCompanionStatus | null>(null);
+  const [localSyncBusy, setLocalSyncBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setStatusMsg(null);
     setConfirmDisconnectDrive(false);
+    void getFileCacheStats().then(setCacheStats);
+    void getLocalCompanionStatus().then(setLocalStatus);
     if (mode === 'live') {
       void getDriveStatus().then(setDriveStatus);
     } else {
@@ -374,6 +387,77 @@ export function SettingsDrawer({
                     <p className="text-[11px] leading-relaxed m-0" style={{ color: 'var(--t-ink-3)' }}>
                       One-click Google Drive sign-in needs OAuth credentials added to the Worker environment. No temporary tokens needed.
                     </p>
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-2 text-xs">
+                <div className="font-medium" style={{ color: 'var(--t-ink-3)' }}>
+                  Offline storage &amp; local folder
+                </div>
+
+                {localStatus?.available && (
+                  <div
+                    className="rounded-[8px] p-3 space-y-2"
+                    style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium truncate" style={{ color: 'var(--t-ok)' }}>
+                        Desktop mirror active
+                      </span>
+                      <span className="font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                        {localStatus.totalFiles ?? 0} files
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono-num truncate" style={{ color: 'var(--t-ink-3)' }}>
+                      {localStatus.localRoot || '~/Triage'}
+                      {localStatus.totalBytes ? ` · ${formatCacheBytes(localStatus.totalBytes)}` : ''}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={localSyncBusy}
+                      onClick={async () => {
+                        setLocalSyncBusy(true);
+                        const res = await triggerLocalSync();
+                        setLocalSyncBusy(false);
+                        setStatusMsg(res.message ?? (res.ok ? 'Local folder synced.' : 'Sync failed.'));
+                        if (res.ok) {
+                          void getLocalCompanionStatus().then(setLocalStatus);
+                        }
+                      }}
+                      className="w-full h-7 px-3 rounded-[6px] flex items-center justify-center gap-1.5 row-hover cursor-pointer disabled:opacity-50"
+                      style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
+                    >
+                      <RefreshCw size={12} strokeWidth={1.5} className={localSyncBusy ? 'animate-spin' : ''} />
+                      <span>{localSyncBusy ? 'Syncing…' : 'Sync local folder now'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {cacheStats && (
+                  <div
+                    className="rounded-[8px] px-3 py-2 flex items-center justify-between gap-2"
+                    style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium">Browser offline cache</div>
+                      <div className="text-[11px] font-mono-num" style={{ color: 'var(--t-ink-3)' }}>
+                        {cacheStats.count} file{cacheStats.count === 1 ? '' : 's'} · {formatCacheBytes(cacheStats.bytes)} / {formatCacheBytes(cacheStats.maxBytes)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cacheStats.count === 0}
+                      onClick={async () => {
+                        await clearFileCache();
+                        setCacheStats(await getFileCacheStats());
+                        setStatusMsg('Cleared browser offline file cache.');
+                      }}
+                      className="h-7 px-2.5 rounded-[6px] row-hover cursor-pointer disabled:opacity-40 shrink-0"
+                      style={{ border: '1px solid var(--t-line)', color: 'var(--t-ink-2)' }}
+                    >
+                      Clear
+                    </button>
                   </div>
                 )}
               </section>

@@ -65,6 +65,8 @@ import type {
 import type { ViewableDriveFile } from './UniversalFileViewer.tsx';
 import { ResultsAnalytics } from './ResultsAnalytics.tsx';
 import { TRIAGE_EASE, VIEW_TRANSITION } from '../lib/motion.ts';
+import { isBrowserOnline, readOfflineCache, writeOfflineCache } from '../lib/offlineCache.ts';
+import { getLocalCompanionStatus } from '../lib/fileCache.ts';
 import type { AcademicsRouteParams, RouteFileRef } from '../lib/router.ts';
 
 const UniversalFileViewer = lazy(() => import('./UniversalFileViewer.tsx'));
@@ -263,8 +265,24 @@ export function AcademicsView({
   onRouteChange,
   onNotify,
 }: AcademicsViewProps) {
-  const [config, setConfig] = useState<AcademicsConfig>(FALLBACK_CONFIG);
+  const [config, setConfig] = useState<AcademicsConfig>(
+    () => readOfflineCache<AcademicsConfig>('config') ?? FALLBACK_CONFIG
+  );
   const [configLoaded, setConfigLoaded] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() => isBrowserOnline());
+  const [usingCachedMeta, setUsingCachedMeta] = useState<boolean>(false);
+  const [localMirrorActive, setLocalMirrorActive] = useState<boolean>(false);
+
+  useEffect(() => {
+    const syncOnline = () => setIsOnline(isBrowserOnline());
+    window.addEventListener('online', syncOnline);
+    window.addEventListener('offline', syncOnline);
+    void getLocalCompanionStatus().then((s) => setLocalMirrorActive(Boolean(s.available)));
+    return () => {
+      window.removeEventListener('online', syncOnline);
+      window.removeEventListener('offline', syncOnline);
+    };
+  }, []);
   const [localRoute, setLocalRoute] = useState<RouteState>({ kind: 'root' });
   const controlled = Boolean(routeParams && onRouteChange);
   const route = useMemo(
@@ -405,7 +423,9 @@ export function AcademicsView({
   const [editFileName, setEditFileName] = useState('');
 
   // Attendance
-  const [attendance, setAttendance] = useState<AttendanceData | null>(null);
+  const [attendance, setAttendance] = useState<AttendanceData | null>(() =>
+    readOfflineCache<AttendanceData>('attendance')
+  );
   const [attLoading, setAttLoading] = useState(false);
   const [attError, setAttError] = useState<string | null>(null);
   const [emUser, setEmUser] = useState('');
@@ -413,8 +433,12 @@ export function AcademicsView({
   const [emSaving, setEmSaving] = useState(false);
 
   // Results + Internal Marks + Human-solved CAPTCHA modal
-  const [results, setResults] = useState<ExamResultsData | null>(null);
-  const [internalMarks, setInternalMarks] = useState<InternalMarksData | null>(null);
+  const [results, setResults] = useState<ExamResultsData | null>(() =>
+    readOfflineCache<ExamResultsData>('results')
+  );
+  const [internalMarks, setInternalMarks] = useState<InternalMarksData | null>(() =>
+    readOfflineCache<InternalMarksData>('internalMarks')
+  );
   const [captchaOpen, setCaptchaOpen] = useState(false);
   const [captchaImg, setCaptchaImg] = useState<string | null>(null);
   const [captchaInput, setCaptchaInput] = useState('');
@@ -430,8 +454,13 @@ export function AcademicsView({
   const [cpNewPass, setCpNewPass] = useState('');
   const [cpConfirmPass, setCpConfirmPass] = useState('');
 
-  // Boot fetch
+  // Boot fetch (hydrates instantaneously from offline cache; refreshes live when online)
   useEffect(() => {
+    if (!isBrowserOnline()) {
+      setUsingCachedMeta(true);
+      setConfigLoaded(true);
+      return;
+    }
     void Promise.all([
       getAcademicsConfig(),
       getDriveStatus(),
@@ -439,24 +468,34 @@ export function AcademicsView({
       getIndexStats(),
       fetchCachedResults(),
     ]).then(([cfg, drv, portals, stats, cachedRes]) => {
-      if (cfg && Array.isArray(cfg.semesters) && cfg.semesters.length > 0) setConfig(cfg);
+      if (cfg && Array.isArray(cfg.semesters) && cfg.semesters.length > 0) {
+        setConfig(cfg);
+        writeOfflineCache('config', cfg);
+      }
       setDriveConnected(drv.connected);
       setPortalStatus(portals);
       setIndexStats(stats);
       if (cachedRes.result) {
         setResults(cachedRes.result);
+        writeOfflineCache('results', cachedRes.result);
       }
       if (cachedRes.internalMarks) {
         setInternalMarks(cachedRes.internalMarks);
+        writeOfflineCache('internalMarks', cachedRes.internalMarks);
       }
+      setUsingCachedMeta(Boolean(drv.error === 'OFFLINE'));
       if (portals?.edumarshal.configured) {
         void fetchAttendance(false).then((r) => {
-          if (r.ok && r.data) setAttendance(r.data);
-          else if (!r.ok && r.error !== 'EDUMARSHAL_NOT_CONFIGURED') {
+          if (r.ok && r.data) {
+            setAttendance(r.data);
+            writeOfflineCache('attendance', r.data);
+          } else if (!r.ok && r.error !== 'EDUMARSHAL_NOT_CONFIGURED') {
             setAttError('Could not load EduMarshal attendance right now. Open Attendance and tap Refresh to retry.');
           }
         });
       }
+    }).catch(() => {
+      setUsingCachedMeta(true);
     }).finally(() => {
       setConfigLoaded(true);
     });
@@ -478,33 +517,74 @@ export function AcademicsView({
     };
   }, []);
 
-  // Load Drive folder whenever route enters a folder
+  // Load folder (Desktop local tree -> offline cache instant paint -> live Drive refresh)
   const loadFolder = useCallback(async (path: string) => {
-    setFolderLoading(true);
     setFolderError(null);
-    setFolderFiles([]);
-    setFolderId(null);
     setTrashConfirmId(null);
+
+    const cachedFiles = readOfflineCache<DriveFileSummary[]>(`folder:${path}`);
+    if (cachedFiles && cachedFiles.length > 0) {
+      setFolderFiles(cachedFiles);
+    } else {
+      setFolderFiles([]);
+    }
+
+    // Fast path: Desktop local mirror folder listing (`~/Triage/.triage-cache/drive-tree.json`)
+    let loadedLocalTree = false;
+    try {
+      const localStatus = await getLocalCompanionStatus();
+      if (localStatus.available) {
+        const res = await fetch(`/local/tree?path=${encodeURIComponent(path)}`);
+        if (res.ok) {
+          const data = (await res.json()) as { folderId?: string; files?: DriveFileSummary[] };
+          if (Array.isArray(data.files)) {
+            setFolderId(data.folderId ?? null);
+            setFolderFiles(data.files);
+            writeOfflineCache(`folder:${path}`, data.files);
+            loadedLocalTree = true;
+          }
+        }
+      }
+    } catch {
+      // Fall through to online Drive fetch
+    }
+
+    if (!isBrowserOnline()) {
+      setFolderLoading(false);
+      if (!loadedLocalTree && !cachedFiles) {
+        setFolderError('You are offline. Sync your local Triage folder once to browse all files offline.');
+      }
+      return;
+    }
+
+    setFolderLoading(!loadedLocalTree && !cachedFiles);
+    if (!loadedLocalTree) setFolderId(null);
 
     const ensured = await ensureDriveFolder(path);
     if (!ensured.ok || !ensured.folderId) {
       setFolderLoading(false);
-      setFolderError(
-        ensured.error === 'DRIVE_NOT_CONNECTED'
-          ? 'Connect Google Drive to browse and upload files here.'
-          : 'Could not open this folder on Google Drive.'
-      );
+      if (!loadedLocalTree && !cachedFiles) {
+        setFolderError(
+          ensured.error === 'DRIVE_NOT_CONNECTED'
+            ? 'Connect Google Drive to browse and upload files here.'
+            : 'Could not open this folder on Google Drive.'
+        );
+      }
       return;
     }
 
     setFolderId(ensured.folderId);
-    const listed = await listDriveFiles({ folderId: ensured.folderId, pageSize: 50 });
+    const listed = await listDriveFiles({ folderId: ensured.folderId, pageSize: 100 });
     setFolderLoading(false);
     if (!listed.ok) {
-      setFolderError(listed.error ?? 'Could not list files in this folder.');
+      if (!loadedLocalTree && !cachedFiles) {
+        setFolderError(listed.error ?? 'Could not list files in this folder.');
+      }
       return;
     }
-    setFolderFiles(listed.files.filter((f) => f.mimeType !== 'application/vnd.google-apps.folder'));
+    const cleanFiles = listed.files.filter((f) => f.mimeType !== 'application/vnd.google-apps.folder');
+    setFolderFiles(cleanFiles);
+    writeOfflineCache(`folder:${path}`, cleanFiles);
   }, []);
 
   const activeFolderPath = route.kind === 'folder' ? route.path : null;
@@ -897,6 +977,10 @@ export function AcademicsView({
   };
 
   const handleRefreshAttendance = async () => {
+    if (!isBrowserOnline()) {
+      setAttError('Offline — connect to the internet to refresh live EduMarshal attendance.');
+      return;
+    }
     setAttLoading(true);
     setAttError(null);
     const res = await fetchAttendance(true);
@@ -912,10 +996,15 @@ export function AcademicsView({
       return;
     }
     setAttendance(res.data);
+    writeOfflineCache('attendance', res.data);
   };
 
   // ExamWeb Results (strictly human-typed CAPTCHA!)
   const openResultsCaptchaModal = async (mode: 'results' | 'changePw' = 'results') => {
+    if (!isBrowserOnline()) {
+      onNotify?.('Offline — ExamWeb fetch needs an internet connection. Showing saved marksheets.', 'warn');
+      return;
+    }
     setCaptchaMode(mode);
     setCaptchaOpen(true);
     setCaptchaError(null);
@@ -1027,7 +1116,11 @@ export function AcademicsView({
       setEwPass('');
     }
     setResults(res.result);
-    if (res.internalMarks) setInternalMarks(res.internalMarks);
+    writeOfflineCache('results', res.result);
+    if (res.internalMarks) {
+      setInternalMarks(res.internalMarks);
+      writeOfflineCache('internalMarks', res.internalMarks);
+    }
     setCaptchaOpen(false);
     setRoute({ kind: 'results' });
     onNotify?.(
@@ -1045,6 +1138,28 @@ export function AcademicsView({
 
   return (
     <div className="max-w-[1120px] mx-auto px-4 md:px-8 py-6 space-y-6 pb-20">
+      {(!isOnline || usingCachedMeta) && (
+        <div
+          className="px-3.5 py-2 rounded-[8px] flex flex-wrap items-center justify-between gap-2 text-xs"
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--t-warn) 10%, transparent)',
+            border: '1px solid color-mix(in srgb, var(--t-warn) 28%, transparent)',
+            color: 'var(--t-ink-1)',
+          }}
+        >
+          <span>
+            <strong style={{ color: 'var(--t-warn)' }}>Offline mode</strong>
+            {' · '}
+            Showing saved marksheets, attendance, and cached files. Live ExamWeb, EduMarshal, cloud search, and uploads need internet.
+          </span>
+          {localMirrorActive && (
+            <span className="font-mono-num text-[11px]" style={{ color: 'var(--t-ok)' }}>
+              Local disk mirror active
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Contextual RAG Search Bar */}
       <div className="space-y-2.5">
         <form onSubmit={(e) => void runSearch(e)} className="flex items-center gap-2">

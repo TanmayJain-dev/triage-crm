@@ -1,0 +1,68 @@
+name: Build Triage Desktop (Tauri v2)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "desktop-v*"
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tauri v2 Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            librsvg2-bin \
+            patchelf
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install workspace dependencies & build web PWA
+        env:
+          VITE_TLDRAW_LICENSE_KEY: ${{ secrets.VITE_TLDRAW_LICENSE_KEY }}
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Generate desktop PNG icons from icon-512.svg
+        run: |
+          mkdir -p desktop/src-tauri/icons
+          rsvg-convert -w 32 -h 32 apps/web/public/icon-512.svg -o desktop/src-tauri/icons/32x32.png
+          rsvg-convert -w 128 -h 128 apps/web/public/icon-512.svg -o desktop/src-tauri/icons/128x128.png
+          rsvg-convert -w 256 -h 256 apps/web/public/icon-512.svg -o desktop/src-tauri/icons/128x128@2x.png
+          rsvg-convert -w 512 -h 512 apps/web/public/icon-512.svg -o desktop/src-tauri/icons/icon.png
+
+      - name: Build Tauri v2 Linux bundles (.deb + .AppImage)
+        run: |
+          bunx --bun @tauri-apps/cli@2.5.0 build --bundles deb,appimage --ci
+        working-directory: desktop
+
+      - name: Upload Linux desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: triage-desktop-linux-x86_64
+          path: |
+            desktop/src-tauri/target/release/bundle/deb/*.deb
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error

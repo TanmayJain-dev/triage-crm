@@ -15,13 +15,23 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
+import {
+  FAST_PDF_FULL_FETCH_LIMIT,
+  getCachedResponse,
+  putCachedBytes,
+  resolveLocalMirrorUrl,
+} from '../lib/fileCache.ts';
 
 export interface PdfReaderProps {
   src: string;
   title: string;
+  fileId?: string;
+  fileVersion?: string;
+  fileSizeBytes?: number;
   downloadUrl?: string;
   webViewLink?: string;
   onFallbackDrivePreview?: () => void;
+  onSourceResolved?: (source: 'local-disk' | 'cache' | 'network') => void;
   onError?: (msg: string) => void;
 }
 
@@ -31,7 +41,7 @@ type ErrorKind = 'auth' | 'not_found' | 'invalid' | 'network';
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 3;
 const ZOOM_STEP = 0.25;
-const RANGE_CHUNK_SIZE = 262144; // 256 KB
+const RANGE_CHUNK_SIZE = 1_048_576; // 1 MB (4x fewer Worker+Drive hops on large PDFs)
 const SINGLE_MAX_PIXELS = 4_500_000;
 const SCROLL_MAX_PIXELS = 3_200_000;
 
@@ -127,7 +137,7 @@ function ScrollPageSlot({
         const entry = entries[0];
         if (entry) setNearViewport(entry.isIntersecting);
       },
-      { root: scrollRoot, rootMargin: '520px 0px' }
+      { root: scrollRoot, rootMargin: '900px 0px' }
     );
     const activeObs = new IntersectionObserver(
       (entries) => {
@@ -258,9 +268,13 @@ function ScrollPageSlot({
 export function PdfReader({
   src,
   title,
+  fileId,
+  fileVersion = '',
+  fileSizeBytes,
   downloadUrl,
   webViewLink,
   onFallbackDrivePreview,
+  onSourceResolved,
   onError,
 }: PdfReaderProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -272,6 +286,8 @@ export function PdfReader({
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const onSourceResolvedRef = useRef(onSourceResolved);
+  onSourceResolvedRef.current = onSourceResolved;
 
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
@@ -366,20 +382,85 @@ export function PdfReader({
         }
 
         const isBlobOrData = src.startsWith('blob:') || src.startsWith('data:');
-        const loadingTask = pdfjs.getDocument({
-          url: src,
-          ...(isBlobOrData
-            ? {}
-            : {
-                withCredentials: true,
-                rangeChunkSize: RANGE_CHUNK_SIZE,
-                disableAutoFetch: true,
-                disableStream: true,
-              }),
-          password: activePassword,
-          useSystemFonts: true,
-          verbosity: pdfjs.VerbosityLevel.ERRORS,
-        });
+        let loadingTask: PDFDocumentLoadingTask;
+
+        // Fast path 1: Local Desktop mirror (~/Triage/ via loopback HTTP 206 Range in ~1-5 ms)
+        let localUrl: string | null = null;
+        if (!isBlobOrData && fileId) {
+          localUrl = await resolveLocalMirrorUrl(fileId, fileVersion);
+        }
+
+        if (localUrl) {
+          onSourceResolvedRef.current?.('local-disk');
+          loadingTask = pdfjs.getDocument({
+            url: localUrl,
+            rangeChunkSize: RANGE_CHUNK_SIZE,
+            disableAutoFetch: false,
+            disableStream: false,
+            password: activePassword,
+            useSystemFonts: true,
+            verbosity: pdfjs.VerbosityLevel.ERRORS,
+          });
+        } else {
+          // Fast path 2: Browser Cache API (offline & instant repeat opens)
+          const cachedRes =
+            !isBlobOrData && fileId ? await getCachedResponse(fileId, fileVersion) : null;
+
+          if (cachedRes) {
+            onSourceResolvedRef.current?.('cache');
+            const cachedBytes = new Uint8Array(await cachedRes.arrayBuffer());
+            if (cancelled) return;
+            loadingTask = pdfjs.getDocument({
+              data: cachedBytes,
+              password: activePassword,
+              useSystemFonts: true,
+              verbosity: pdfjs.VerbosityLevel.ERRORS,
+            });
+          } else if (
+            !isBlobOrData &&
+            (!fileSizeBytes || fileSizeBytes <= FAST_PDF_FULL_FETCH_LIMIT)
+          ) {
+            // Fast path 3: Single streaming fetch for PDFs <= 8 MB (beats serial Range hops & caches offline!)
+            onSourceResolvedRef.current?.('network');
+            const res = await fetch(src, { credentials: 'include' });
+            if (!res.ok) {
+              const err = Object.assign(new Error(`HTTP ${res.status}`), {
+                name: 'ResponseException',
+                status: res.status,
+              });
+              throw err;
+            }
+            const buf = await res.arrayBuffer();
+            if (cancelled) return;
+            const bytes = new Uint8Array(buf);
+            if (fileId) {
+              void putCachedBytes(fileId, bytes, 'application/pdf', fileVersion);
+            }
+            loadingTask = pdfjs.getDocument({
+              data: bytes,
+              password: activePassword,
+              useSystemFonts: true,
+              verbosity: pdfjs.VerbosityLevel.ERRORS,
+            });
+          } else {
+            // Large (>8 MB) uncached PDFs: 1 MB Range chunking
+            onSourceResolvedRef.current?.(isBlobOrData ? 'cache' : 'network');
+            loadingTask = pdfjs.getDocument({
+              url: src,
+              ...(isBlobOrData
+                ? {}
+                : {
+                    withCredentials: true,
+                    rangeChunkSize: RANGE_CHUNK_SIZE,
+                    disableAutoFetch: true,
+                    disableStream: true,
+                  }),
+              password: activePassword,
+              useSystemFonts: true,
+              verbosity: pdfjs.VerbosityLevel.ERRORS,
+            });
+          }
+        }
         loadingTaskRef.current = loadingTask;
 
         loadingTask.onProgress = (progress: { loaded: number; total: number }) => {
@@ -450,7 +531,7 @@ export function PdfReader({
         c.height = 0;
       }
     };
-  }, [src, activePassword, reloadNonce]);
+  }, [src, fileId, fileVersion, fileSizeBytes, activePassword, reloadNonce]);
 
   // Single-page canvas render (strictly cancels prior renderTask before starting)
   useEffect(() => {

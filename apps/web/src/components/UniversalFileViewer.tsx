@@ -32,6 +32,12 @@ import {
   restoreDriveRevision,
 } from '../lib/academics.ts';
 import type { DriveRevision } from '../lib/academics.ts';
+import {
+  fetchFileFast,
+  getLocalCompanionStatus,
+  invalidateCachedFile,
+  openInNativeViewer,
+} from '../lib/fileCache.ts';
 import { TRIAGE_EASE } from '../lib/motion.ts';
 
 const VideoPlayer = lazy(() => import('./VideoPlayer.tsx'));
@@ -245,6 +251,19 @@ export function UniversalFileViewer({
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [checkerBg, setCheckerBg] = useState(false);
+  const [imageObjectUrl, setImageObjectUrl] = useState<string | null>(null);
+  const [fileSource, setFileSource] = useState<'local-disk' | 'cache' | 'network' | null>(null);
+  const [nativeOpenAvailable, setNativeOpenAvailable] = useState(false);
+
+  useEffect(() => {
+    void getLocalCompanionStatus().then((s) => setNativeOpenAvailable(Boolean(s.hasNativeOpen)));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (imageObjectUrl) URL.revokeObjectURL(imageObjectUrl);
+    };
+  }, [imageObjectUrl]);
 
   // Version history + RAG index
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -294,23 +313,49 @@ export function UniversalFileViewer({
     let cancelled = false;
     setError(null);
     setLoading(false);
+    setFileSource(null);
     setDocxHtml('');
     setSheets([]);
     setActiveSheetIdx(0);
     setZipEntries([]);
     setSelectedZipPath(null);
     setZipPreviewText(null);
+    setImageObjectUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
     setZipPreviewUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
 
-    if (kind === 'text' || kind === 'markdown' || kind === 'csv') {
+    const version = file.modifiedTime ?? '';
+    const offlineErrorMsg =
+      typeof navigator !== 'undefined' && navigator.onLine === false
+        ? 'You are offline and this file is not saved on this device yet. Reconnect once or sync your local Triage folder.'
+        : null;
+
+    if (kind === 'image') {
       setLoading(true);
-      void fetch(contentUrl, { credentials: 'include' })
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.text();
+      void fetchFileFast({ fileId: file.id, src: contentUrl, version, mimeType: file.mimeType })
+        .then(async ({ response, source }) => {
+          const blob = await response.blob();
+          if (cancelled) return;
+          setFileSource(source);
+          setImageObjectUrl(URL.createObjectURL(blob));
+          setLoading(false);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setError(offlineErrorMsg ?? 'Could not load this image from Google Drive.');
+          setLoading(false);
+        });
+    } else if (kind === 'text' || kind === 'markdown' || kind === 'csv') {
+      setLoading(true);
+      void fetchFileFast({ fileId: file.id, src: contentUrl, version, mimeType: file.mimeType })
+        .then(async ({ response, source }) => {
+          setFileSource(source);
+          return response.text();
         })
         .then((txt) => {
           if (cancelled) return;
@@ -323,31 +368,31 @@ export function UniversalFileViewer({
         })
         .catch(() => {
           if (cancelled) return;
-          setError('Could not load file text from Google Drive.');
+          setError(offlineErrorMsg ?? 'Could not load file text from Google Drive.');
           setLoading(false);
         });
     } else if (kind === 'docx') {
       setLoading(true);
       void (async () => {
         try {
-          const [res, mammothMod, purifyMod] = await Promise.all([
-            fetch(contentUrl, { credentials: 'include' }),
+          const [fast, mammothMod, purifyMod] = await Promise.all([
+            fetchFileFast({ fileId: file.id, src: contentUrl, version, mimeType: file.mimeType }),
             import('mammoth'),
             import('dompurify'),
           ]);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const buf = await res.arrayBuffer();
+          const buf = await fast.response.arrayBuffer();
           const mammoth = mammothMod.default ?? mammothMod;
           const result = await mammoth.convertToHtml({ arrayBuffer: buf });
           const DOMPurify = purifyMod.default ?? purifyMod;
           const safe = DOMPurify.sanitize(result.value, { USE_PROFILES: { html: true } });
           if (!cancelled) {
+            setFileSource(fast.source);
             setDocxHtml(safe);
             setLoading(false);
           }
         } catch {
           if (!cancelled) {
-            setError('Could not parse this DOCX locally. Try Drive preview.');
+            setError(offlineErrorMsg ?? 'Could not parse this DOCX locally. Try Drive preview.');
             setLoading(false);
           }
         }
@@ -356,12 +401,11 @@ export function UniversalFileViewer({
       setLoading(true);
       void (async () => {
         try {
-          const [res, xlsxMod] = await Promise.all([
-            fetch(contentUrl, { credentials: 'include' }),
+          const [fast, xlsxMod] = await Promise.all([
+            fetchFileFast({ fileId: file.id, src: contentUrl, version, mimeType: file.mimeType }),
             import('read-excel-file/browser'),
           ]);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const blob = await res.blob();
+          const blob = await fast.response.blob();
           const readXlsxFile = xlsxMod.default;
           const parsedSheets = await readXlsxFile(blob);
           const mapped = parsedSheets.map((s) => ({
@@ -369,13 +413,14 @@ export function UniversalFileViewer({
             rows: s.data.slice(0, 500).map((r) => r.map((cell) => (cell === null || cell === undefined ? '' : String(cell)))),
           }));
           if (!cancelled) {
+            setFileSource(fast.source);
             setSheets(mapped);
             setActiveSheetIdx(0);
             setLoading(false);
           }
         } catch {
           if (!cancelled) {
-            setError('Could not parse this spreadsheet locally. Try Drive preview.');
+            setError(offlineErrorMsg ?? 'Could not parse this spreadsheet locally. Try Drive preview.');
             setLoading(false);
           }
         }
@@ -384,24 +429,24 @@ export function UniversalFileViewer({
       setLoading(true);
       void (async () => {
         try {
-          const [res, fflate] = await Promise.all([
-            fetch(contentUrl, { credentials: 'include' }),
+          const [fast, fflate] = await Promise.all([
+            fetchFileFast({ fileId: file.id, src: contentUrl, version, mimeType: file.mimeType }),
             import('fflate'),
           ]);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const bytes = new Uint8Array(await res.arrayBuffer());
+          const bytes = new Uint8Array(await fast.response.arrayBuffer());
           const unzipped = fflate.unzipSync(bytes);
           const entries = Object.entries(unzipped)
             .filter(([p]) => !p.endsWith('/'))
             .slice(0, 250)
             .map(([path, data]) => ({ path, size: data.byteLength, bytes: data }));
           if (!cancelled) {
+            setFileSource(fast.source);
             setZipEntries(entries);
             setLoading(false);
           }
         } catch {
           if (!cancelled) {
-            setError('Could not inspect this archive (it may be encrypted or >25 MB).');
+            setError(offlineErrorMsg ?? 'Could not inspect this archive (it may be encrypted or >25 MB).');
             setLoading(false);
           }
         }
@@ -437,6 +482,7 @@ export function UniversalFileViewer({
       onNotify?.(`Could not save changes (${res.error ?? 'error'}).`, 'error');
       return;
     }
+    await invalidateCachedFile(file.id);
     setTextContent(draftText);
     if (kind === 'csv') setSheets([{ name: file.name, rows: parseCsvRows(draftText) }]);
     setEditing(false);
@@ -459,6 +505,7 @@ export function UniversalFileViewer({
       onNotify?.(`Could not replace file (${res.error ?? 'error'}).`, 'error');
       return;
     }
+    await invalidateCachedFile(file.id);
     onNotify?.('File replaced in-place. Previous version kept in History.', 'success');
     setReloadNonce((n) => n + 1);
     onFileUpdated?.();
@@ -474,6 +521,7 @@ export function UniversalFileViewer({
       onNotify?.('Could not restore that revision.', 'error');
       return;
     }
+    await invalidateCachedFile(file.id);
     onNotify?.('Restored previous version.', 'success');
     setReloadNonce((n) => n + 1);
     onFileUpdated?.();
@@ -590,6 +638,17 @@ export function UniversalFileViewer({
                         {formatBytes(file.sizeBytes)}
                       </span>
                     ) : null}
+                    {fileSource && fileSource !== 'network' && (
+                      <span
+                        className="px-1.5 py-0.2 rounded-full text-[10px]"
+                        style={{
+                          backgroundColor: 'color-mix(in srgb, var(--t-ok) 14%, transparent)',
+                          color: 'var(--t-ok)',
+                        }}
+                      >
+                        {fileSource === 'local-disk' ? 'Local disk' : 'Cached offline'}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -699,6 +758,19 @@ export function UniversalFileViewer({
                   <History size={13} strokeWidth={1.5} />
                   <span className="hidden md:inline">History</span>
                 </button>
+
+                {nativeOpenAvailable && (
+                  <button
+                    type="button"
+                    onClick={() => void openInNativeViewer(file.id)}
+                    className="h-7 px-2.5 rounded-[6px] flex items-center gap-1 text-xs row-hover cursor-pointer"
+                    style={{ color: 'var(--t-ink-2)', border: '1px solid var(--t-line)' }}
+                    title="Open in system viewer (e.g. Evince — lowest RAM)"
+                  >
+                    <ExternalLink size={12} strokeWidth={1.5} />
+                    <span>System app</span>
+                  </button>
+                )}
 
                 <a
                   href={downloadUrl}
@@ -842,6 +914,19 @@ export function UniversalFileViewer({
                 >
                   <History size={14} strokeWidth={1.5} />
                 </button>
+                {nativeOpenAvailable && (
+                  <button
+                    type="button"
+                    onClick={() => void openInNativeViewer(file.id)}
+                    className="h-7 px-2.5 rounded-[6px] flex items-center gap-1 text-xs row-hover cursor-pointer"
+                    style={{ color: 'var(--t-ink-2)', border: '1px solid var(--t-line)' }}
+                    title="Open in system viewer (e.g. Evince — lowest RAM)"
+                  >
+                    <ExternalLink size={12} strokeWidth={1.5} />
+                    <span>System app</span>
+                  </button>
+                )}
+
                 <a
                   href={downloadUrl}
                   download={file.name}
@@ -927,6 +1012,7 @@ export function UniversalFileViewer({
                     downloadUrl={downloadUrl}
                     onFallbackDrivePreview={() => setForceDrivePreview(true)}
                     onSaved={() => {
+                      void invalidateCachedFile(file.id);
                       onNotify?.('Annotations saved to Google Drive. Previous PDF kept in History.', 'success');
                       setPdfMode('native');
                       setReloadNonce((n) => n + 1);
@@ -948,10 +1034,14 @@ export function UniversalFileViewer({
                   <PdfReader
                     key={`${file.id}-${reloadNonce}`}
                     src={contentUrl}
+                    fileId={file.id}
+                    fileVersion={file.modifiedTime ?? ''}
+                    fileSizeBytes={file.sizeBytes}
                     title={file.name}
                     downloadUrl={downloadUrl}
                     webViewLink={file.webViewLink}
                     onFallbackDrivePreview={() => setForceDrivePreview(true)}
+                    onSourceResolved={setFileSource}
                     onError={(msg) => onNotify?.(msg, 'error')}
                   />
                 </Suspense>
@@ -1029,8 +1119,9 @@ export function UniversalFileViewer({
                     }}
                   >
                     <img
-                      src={contentUrl}
+                      src={imageObjectUrl ?? contentUrl}
                       alt={file.name}
+                      decoding="async"
                       style={{
                         transform: `scale(${zoom}) rotate(${rotation}deg)`,
                         transformOrigin: 'center center',

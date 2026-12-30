@@ -13,6 +13,7 @@
     "build": "bun run --cwd apps/web build",
     "typecheck": "bun run --cwd packages/shared typecheck && bun run --cwd apps/api typecheck && bun run --cwd apps/web typecheck",
     "test": "bun test packages/shared apps/api scripts",
-    "export:obsidian": "node scripts/export-obsidian.mjs"
+    "export:obsidian": "node scripts/export-obsidian.mjs",
+    "sync:local": "node scripts/sync-local.mjs --seed"
   }
 }

@@ -410,7 +410,8 @@ driveRoutes.post('/disconnect', requireAuth, async (c) => {
 driveRoutes.get('/files', requireAuth, async (c) => {
   const query = (c.req.query('q') ?? '').trim().slice(0, 120);
   const folderId = (c.req.query('folderId') ?? '').trim();
-  const pageSize = Math.max(1, Math.min(50, Number(c.req.query('pageSize') ?? 30) || 30));
+  const pageToken = (c.req.query('pageToken') ?? '').trim().slice(0, 512);
+  const pageSize = Math.max(1, Math.min(100, Number(c.req.query('pageSize') ?? 30) || 30));
 
   const accessToken = await withRequestPgClient(c, (client) =>
     getValidDriveAccessToken(client, c.env)
@@ -436,6 +437,9 @@ driveRoutes.get('/files', requireAuth, async (c) => {
   );
   url.searchParams.set('orderBy', 'modifiedTime desc');
   url.searchParams.set('pageSize', String(pageSize));
+  if (pageToken) {
+    url.searchParams.set('pageToken', pageToken);
+  }
 
   const res = await fetch(url.toString(), {
     headers: { Authorization: `Bearer ${accessToken}` },
