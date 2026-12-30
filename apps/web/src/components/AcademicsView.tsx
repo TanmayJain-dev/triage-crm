@@ -36,6 +36,7 @@ import { formatRelativeTime } from '@triage/shared';
 import { listDriveFiles, startDriveConnect, uploadFileToDrive, getDriveStatus } from '../lib/drive.ts';
 import type { DriveFileSummary } from '../lib/drive.ts';
 import {
+  changeExamWebPassword,
   ensureDriveFolder,
   fetchAttendance,
   fetchCachedResults,
@@ -262,6 +263,10 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
   const [ewPass, setEwPass] = useState('');
   const [ewSaving, setEwSaving] = useState(false);
   const [showEwCredOverride, setShowEwCredOverride] = useState(false);
+  const [captchaMode, setCaptchaMode] = useState<'results' | 'changePw'>('results');
+  const [cpOldPass, setCpOldPass] = useState('');
+  const [cpNewPass, setCpNewPass] = useState('');
+  const [cpConfirmPass, setCpConfirmPass] = useState('');
 
   // Boot fetch
   useEffect(() => {
@@ -651,12 +656,18 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
   };
 
   // ExamWeb Results (strictly human-typed CAPTCHA!)
-  const openResultsCaptchaModal = async () => {
+  const openResultsCaptchaModal = async (mode: 'results' | 'changePw' = 'results') => {
+    setCaptchaMode(mode);
     setCaptchaOpen(true);
     setCaptchaError(null);
     setCaptchaInput('');
     setCaptchaImg(null);
     setShowEwCredOverride(false);
+    if (mode === 'changePw') {
+      setCpOldPass('');
+      setCpNewPass('');
+      setCpConfirmPass('');
+    }
     setCaptchaLoading(true);
     const res = await startExamWebCaptcha();
     setCaptchaLoading(false);
@@ -697,6 +708,34 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
   const handleSubmitCaptcha = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!captchaInput.trim()) return;
+    if (captchaMode === 'changePw') {
+      if (!cpOldPass || !cpNewPass) {
+        setCaptchaError('Enter your current and new ExamWeb passwords.');
+        return;
+      }
+      if (cpNewPass !== cpConfirmPass) {
+        setCaptchaError('New passwords do not match.');
+        return;
+      }
+      setCaptchaSubmitting(true);
+      setCaptchaError(null);
+      const cpRes = await changeExamWebPassword({
+        captcha: captchaInput.trim(),
+        oldPassword: cpOldPass,
+        newPassword: cpNewPass,
+      });
+      setCaptchaSubmitting(false);
+      if (!cpRes.ok) {
+        setCaptchaError(cpRes.message || 'Could not change ExamWeb password.');
+        return;
+      }
+      setCpOldPass('');
+      setCpNewPass('');
+      setCpConfirmPass('');
+      setCaptchaOpen(false);
+      onNotify?.(cpRes.message || 'ExamWeb password updated and synced.', 'success');
+      return;
+    }
     setCaptchaSubmitting(true);
     setCaptchaError(null);
     const overrideCreds = !portalStatus?.examweb.configured || showEwCredOverride;
@@ -1016,7 +1055,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                 </h2>
                 <button
                   type="button"
-                  onClick={openResultsCaptchaModal}
+                  onClick={() => void openResultsCaptchaModal('results')}
                   className="h-7 px-3 rounded-[7px] flex items-center gap-1.5 text-xs font-medium cursor-pointer"
                   style={{
                     backgroundColor: 'rgba(200,169,110,0.12)',
@@ -2042,13 +2081,25 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
               className="p-5 rounded-[12px] space-y-3"
               style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}
             >
-              <div className="flex items-center gap-2 text-xs font-medium">
-                <KeyRound size={13} strokeWidth={1.5} style={{ color: 'var(--t-accent)' }} />
-                <span>
-                  {portalStatus?.examweb.configured
-                    ? `Update ExamWeb login (saved for ${portalStatus.examweb.username})`
-                    : 'Save GGSIPU ExamWeb credentials'}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-medium">
+                  <KeyRound size={13} strokeWidth={1.5} style={{ color: 'var(--t-accent)' }} />
+                  <span>
+                    {portalStatus?.examweb.configured
+                      ? `Update ExamWeb login (saved for ${portalStatus.examweb.username})`
+                      : 'Save GGSIPU ExamWeb credentials'}
+                  </span>
+                </div>
+                {portalStatus?.examweb.configured && (
+                  <button
+                    type="button"
+                    onClick={() => void openResultsCaptchaModal('changePw')}
+                    className="text-xs underline underline-offset-2 cursor-pointer"
+                    style={{ color: 'var(--t-accent)' }}
+                  >
+                    Change ExamWeb password
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <input
@@ -2110,9 +2161,13 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
             >
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-[15px] font-semibold">GGSIPU Results</h3>
+                  <h3 className="text-[15px] font-semibold">
+                    {captchaMode === 'changePw' ? 'Change ExamWeb Password' : 'GGSIPU Results'}
+                  </h3>
                   <p className="text-[11px]" style={{ color: 'var(--t-ink-3)' }}>
-                    Type the ExamWeb CAPTCHA below to fetch your latest marksheet.
+                    {captchaMode === 'changePw'
+                      ? '8+ chars with upper, lower, digit, and !@#$%^&*. Max 3 failed attempts locks ExamWeb.'
+                      : 'Type the ExamWeb CAPTCHA below to fetch your latest marksheet & internal marks.'}
                   </p>
                 </div>
                 <button
@@ -2126,7 +2181,37 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                 </button>
               </div>
 
-              {!portalStatus?.examweb.configured || showEwCredOverride ? (
+              {captchaMode === 'changePw' ? (
+                <div className="space-y-2">
+                  <input
+                    type="password"
+                    value={cpOldPass}
+                    onChange={(e) => setCpOldPass(e.target.value)}
+                    placeholder="Current ExamWeb password"
+                    autoComplete="current-password"
+                    className="w-full h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
+                    style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
+                  />
+                  <input
+                    type="password"
+                    value={cpNewPass}
+                    onChange={(e) => setCpNewPass(e.target.value)}
+                    placeholder="New password"
+                    autoComplete="new-password"
+                    className="w-full h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
+                    style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
+                  />
+                  <input
+                    type="password"
+                    value={cpConfirmPass}
+                    onChange={(e) => setCpConfirmPass(e.target.value)}
+                    placeholder="Retype new password"
+                    autoComplete="new-password"
+                    className="w-full h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
+                    style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
+                  />
+                </div>
+              ) : !portalStatus?.examweb.configured || showEwCredOverride ? (
                 <div className="space-y-2">
                   <input
                     value={ewUser}
@@ -2176,7 +2261,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                 )}
                 <button
                   type="button"
-                  onClick={() => void openResultsCaptchaModal()}
+                  onClick={() => void openResultsCaptchaModal(captchaMode)}
                   className="absolute right-2 top-2 h-7 w-7 rounded-[6px] flex items-center justify-center bg-black/70 text-white cursor-pointer"
                   title="Reload CAPTCHA"
                   aria-label="Reload CAPTCHA"
@@ -2216,7 +2301,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                   style={{ backgroundColor: 'var(--t-accent)', color: '#11100e' }}
                 >
                   {captchaSubmitting && <Loader2 size={12} className="animate-spin" />}
-                  <span>Fetch results</span>
+                  <span>{captchaMode === 'changePw' ? 'Update password' : 'Fetch results'}</span>
                 </button>
               </div>
             </motion.form>

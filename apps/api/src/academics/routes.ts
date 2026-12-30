@@ -306,6 +306,43 @@ const InternalMarkRowSchema = z.object({
   maxTotal: z.number().min(1).max(200).default(100),
 });
 
+const ExamWebChangePwSchema = z.object({
+  captcha: z.string().min(1).max(20),
+  oldPassword: z.string().min(1).max(200),
+  newPassword: z.string().min(8).max(200),
+});
+
+function isValidExamWebPassword(pw: string): boolean {
+  return (
+    pw.length >= 8 &&
+    /[A-Z]/.test(pw) &&
+    /[a-z]/.test(pw) &&
+    /[0-9]/.test(pw) &&
+    /[!@#$%^&*]/.test(pw)
+  );
+}
+
+async function encryptExamWebNewPassword(newCombined: string, oldPassword: string): Promise<string> {
+  const padded = oldPassword.padEnd(32, '0').substring(0, 32);
+  const rawBytes = new TextEncoder().encode(padded);
+  const keyBytes = new Uint8Array(32);
+  keyBytes.set(rawBytes.subarray(0, 32));
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'AES-CBC', length: 256 },
+    false,
+    ['encrypt']
+  );
+  const iv = crypto.getRandomValues(new Uint8Array(16));
+  const ct = await crypto.subtle.encrypt(
+    { name: 'AES-CBC', iv },
+    cryptoKey,
+    new TextEncoder().encode(newCombined)
+  );
+  return `${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(ct))}`;
+}
+
 const SaveInternalMarksSchema = z.object({
   semester: z.number().int().min(1).max(12).default(3),
   rows: z.array(InternalMarkRowSchema).max(30),
@@ -1200,6 +1237,28 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
     }
   }
 
+  // Always fetch the full /web/student/studenthome page if login returned a short redirect shim (e.g. 427-byte HTML)
+  if (!loginText.includes('link-container') && !loginText.includes('searchForm')) {
+    try {
+      const shRes = await fetch('https://examweb.ggsipu.ac.in/web/student/studenthome', {
+        headers: {
+          Cookie: `JSESSIONID=${activeJsid}`,
+          Referer: 'https://examweb.ggsipu.ac.in/web/login.jsp',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'User-Agent': browserUa,
+        },
+      });
+      activeJsid = parseSetCookieJSessionId(shRes.headers) ?? activeJsid;
+      if (shRes.ok) {
+        const shHtml = await shRes.text();
+        if (shHtml.length > loginText.length) loginText = shHtml;
+      }
+    } catch {
+      // Keep original loginText
+    }
+  }
+
   // Inspect studenthome HTML for GGSIPU's seasonal "Internal Marks" link/form (and store sanitized diagnostics)
   const homeInfo = inspectStudentHome(loginText);
   const discoveredTarget = homeInfo.target;
@@ -1485,6 +1544,187 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
   });
 
   return c.json({ ok: true, result: payload, internalMarks: savedInternalMarks });
+});
+
+academicsRoutes.post('/examweb/change-password', async (c) => {
+  if (!c.env.ENCRYPTION_KEY_V1) {
+    return c.json({ error: 'ENCRYPTION_KEY_MISSING' }, 503);
+  }
+  const parsed = ExamWebChangePwSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: 'INVALID_INPUT', message: 'Fill in CAPTCHA, old password, and new password.' }, 400);
+  }
+  if (!isValidExamWebPassword(parsed.data.newPassword)) {
+    return c.json(
+      {
+        error: 'WEAK_NEW_PASSWORD',
+        message: 'New password needs 8+ chars with uppercase, lowercase, number, and one of !@#$%^&*.',
+      },
+      400
+    );
+  }
+
+  const rawCookie = getCookie(c, EXAMWEB_SESS_COOKIE);
+  if (!rawCookie) return c.json({ error: 'SESSION_EXPIRED', message: 'Reload CAPTCHA and retry.' }, 400);
+
+  let jsessionid = '';
+  try {
+    const sealed = JSON.parse(rawCookie) as { keyVersion: number; iv: string; ct: string; tag: string };
+    const plain = await decryptAesGcm(sealed, c.env.ENCRYPTION_KEY_V1, EXAMWEB_COOKIE_AAD);
+    jsessionid = String((JSON.parse(plain) as { jsessionid?: string }).jsessionid ?? '');
+  } catch {
+    deleteCookie(c, EXAMWEB_SESS_COOKIE, { path: '/api/academics/examweb' });
+    return c.json({ error: 'SESSION_EXPIRED', message: 'Reload CAPTCHA and retry.' }, 400);
+  }
+  if (!jsessionid) return c.json({ error: 'SESSION_EXPIRED', message: 'Reload CAPTCHA and retry.' }, 400);
+
+  const savedEw = await withRequestPgClient(c, async (client) => {
+    await ensureAcademicsSchema(client);
+    return loadPortalCreds(client, c.env, 'examweb').catch(() => null);
+  });
+  if (!savedEw?.username) {
+    return c.json({ error: 'EXAMWEB_NOT_CONFIGURED', message: 'Save your ExamWeb enrollment number first.' }, 400);
+  }
+
+  const browserUa =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+  const salt = parsed.data.captcha.trim();
+  const hashedPasswd = await sha256Base64(parsed.data.oldPassword + salt);
+
+  const loginRes = await fetch(`https://examweb.ggsipu.ac.in/web/login;jsessionid=${jsessionid}`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: {
+      Cookie: `JSESSIONID=${jsessionid}`,
+      Referer: 'https://examweb.ggsipu.ac.in/web/login.jsp',
+      Origin: 'https://examweb.ggsipu.ac.in',
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+      'Sec-Fetch-Dest': 'document',
+      'Sec-Fetch-Mode': 'navigate',
+      'Sec-Fetch-Site': 'same-origin',
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': browserUa,
+    },
+    body: new URLSearchParams({
+      username: savedEw.username.trim(),
+      passwd: hashedPasswd,
+      captcha: salt,
+    }),
+  });
+
+  let activeJsid = parseSetCookieJSessionId(loginRes.headers) ?? jsessionid;
+  if (loginRes.status >= 300 && loginRes.status < 400) {
+    const loc = loginRes.headers.get('location') ?? '';
+    const resolved = new URL(loc || '/web/student/studenthome', 'https://examweb.ggsipu.ac.in');
+    if (/\/login(\.jsp)?($|[?;])/i.test(resolved.pathname)) {
+      deleteCookie(c, EXAMWEB_SESS_COOKIE, { path: '/api/academics/examweb' });
+      return c.json({ error: 'AUTH_FAILED', message: 'Old password or CAPTCHA rejected by ExamWeb.' }, 401);
+    }
+  } else {
+    const loginHtml = await loginRes.text();
+    const msgM = loginHtml.match(/<div\s+class=["']message["'][^>]*>([\s\S]*?)<\/div>/i);
+    const msg = msgM?.[1] ? stripTags(msgM[1]).slice(0, 180) : '';
+    if (/Invalid Captcha/i.test(msg) || /Invalid Captcha/i.test(loginHtml)) {
+      return c.json({ error: 'INVALID_CAPTCHA', message: msg || 'Invalid Captcha.' }, 400);
+    }
+    if (!/Home Page|Student Home|student\/search|Logout/i.test(loginHtml)) {
+      return c.json({ error: 'AUTH_FAILED', message: msg || 'ExamWeb login rejected.' }, 401);
+    }
+  }
+
+  // Load /web/changepassword to grab live #sessid and #loginUpdateForm action + input names
+  const cpRes = await fetch('https://examweb.ggsipu.ac.in/web/changepassword', {
+    headers: {
+      Cookie: `JSESSIONID=${activeJsid}`,
+      Referer: 'https://examweb.ggsipu.ac.in/web/student/studenthome',
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+      'User-Agent': browserUa,
+    },
+  });
+  activeJsid = parseSetCookieJSessionId(cpRes.headers) ?? activeJsid;
+  const cpHtml = await cpRes.text();
+
+  const sessIdMatch =
+    cpHtml.match(/id=["']sessid["'][^>]*value=["']([^"']+)["']/i) ??
+    cpHtml.match(/value=["']([^"']+)["'][^>]*id=["']sessid["']/i);
+  const formSalt = sessIdMatch?.[1] ?? '';
+  if (!formSalt) {
+    deleteCookie(c, EXAMWEB_SESS_COOKIE, { path: '/api/academics/examweb' });
+    return c.json({ error: 'CHANGEPW_PAGE_ERROR', message: 'Could not read ExamWeb change-password token.' }, 502);
+  }
+
+  const formMatch = cpHtml.match(/<form\b[^>]*id=["']loginUpdateForm["'][^>]*>([\s\S]*?)<\/form>/i);
+  const formTagMatch = cpHtml.match(/<form\b[^>]*id=["']loginUpdateForm["'][^>]*>/i);
+  const actionMatch = formTagMatch?.[0]?.match(/action=["']([^"']+)["']/i);
+  const formAction = actionMatch?.[1]
+    ? new URL(actionMatch[1], 'https://examweb.ggsipu.ac.in/web/changepassword').toString()
+    : 'https://examweb.ggsipu.ac.in/web/changepassword';
+
+  // Build exact form payload matching ExamWeb's changepw.js crypto
+  const opwHash = await sha256Base64(parsed.data.oldPassword + formSalt);
+  const newEnc = await encryptExamWebNewPassword(
+    parsed.data.newPassword + formSalt,
+    parsed.data.oldPassword
+  );
+
+  const fields: Record<string, string> = {};
+  const formBodyHtml = formMatch?.[1] ?? cpHtml;
+  const inputRe = /<input\b[^>]*>/gi;
+  let im: RegExpExecArray | null;
+  while ((im = inputRe.exec(formBodyHtml)) !== null) {
+    const tag = im[0] ?? '';
+    const nameM = tag.match(/name=["']([^"']+)["']/i);
+    if (!nameM?.[1]) continue;
+    const idM = tag.match(/id=["']([^"']+)["']/i);
+    const valM = tag.match(/value=["']([^"']*)["']/i);
+    const inputId = idM?.[1] ?? '';
+    const name = nameM[1];
+    if (inputId === 'opasswd') fields[name] = opwHash;
+    else if (inputId === 'passwd1' || inputId === 'passwd2') fields[name] = newEnc;
+    else if (inputId === 'sessid') fields[name] = formSalt;
+    else if (!/submit|button/i.test(tag)) fields[name] = valM?.[1] ?? '';
+  }
+
+  const updateRes = await fetch(formAction, {
+    method: 'POST',
+    headers: {
+      Cookie: `JSESSIONID=${activeJsid}`,
+      Referer: 'https://examweb.ggsipu.ac.in/web/changepassword',
+      Origin: 'https://examweb.ggsipu.ac.in',
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': browserUa,
+    },
+    body: new URLSearchParams(fields),
+  });
+  const updateHtml = await updateRes.text();
+  deleteCookie(c, EXAMWEB_SESS_COOKIE, { path: '/api/academics/examweb' });
+
+  const resTypeMatch = updateHtml.match(/<div\s+class=["']message-type\s*([^"']*)["'][^>]*>([\s\S]*?)<\/div>/i);
+  const resMsgMatch = updateHtml.match(/<div\s+class=["']message["'][^>]*>([\s\S]*?)<\/div>/i);
+  const resType = (resTypeMatch?.[1] ?? resTypeMatch?.[2] ?? '').toLowerCase();
+  const resMsg = resMsgMatch?.[1] ? stripTags(resMsgMatch[1]).slice(0, 180) : '';
+
+  const ok = /success/i.test(resType) || /password.*(?:updated|changed)\s*successfully/i.test(resMsg || updateHtml);
+  if (!ok) {
+    return c.json(
+      {
+        error: 'CHANGEPW_FAILED',
+        message: resMsg || `ExamWeb rejected password update (HTTP ${updateRes.status}).`,
+      },
+      400
+    );
+  }
+
+  // Sync updated ExamWeb password cleanly into encrypted vault
+  await withRequestPgClient(c, async (client) => {
+    await savePortalCreds(client, c.env, 'examweb', savedEw.username, parsed.data.newPassword);
+  });
+
+  return c.json({ ok: true, message: resMsg || 'ExamWeb password updated and saved in Triage.' });
 });
 
 academicsRoutes.get('/index-stats', async (c) => {

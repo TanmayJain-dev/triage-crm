@@ -326,6 +326,26 @@ export async function fetchCachedResults(): Promise<{
   }
 }
 
+export async function changeExamWebPassword(input: {
+  captcha: string;
+  oldPassword: string;
+  newPassword: string;
+}): Promise<{ ok: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/academics/examweb/change-password', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const data = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+    if (!res.ok) return { ok: false, error: data.error, message: data.message ?? `HTTP ${res.status}` };
+    return { ok: true, message: data.message };
+  } catch {
+    return { ok: false, error: 'OFFLINE', message: 'Network error.' };
+  }
+}
+
 export async function saveInternalMarks(
   semester: number,
   rows: InternalMarkRow[]
