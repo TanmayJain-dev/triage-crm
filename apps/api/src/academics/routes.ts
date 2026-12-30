@@ -1259,69 +1259,67 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
     }
   }
 
-  // Inspect studenthome HTML for GGSIPU's seasonal "Internal Marks" link/form (and store sanitized diagnostics)
-  const homeInfo = inspectStudentHome(loginText);
-  const discoveredTarget = homeInfo.target;
-  const discoveredInternalUrl = discoveredTarget?.url ?? discoverInternalMarksUrl(loginText);
-  const internalMarksDebug: InternalMarksDebug = {
-    homeHtmlLen: loginText.length,
-    links: homeInfo.links,
-    forms: homeInfo.forms,
-    matchedUrl: discoveredInternalUrl ? sanitizeHrefPath(discoveredInternalUrl) : null,
-    matchedMethod: discoveredTarget?.method,
-    parsedCount: 0,
-  };
+  // Fetch GGSIPU's exact Internal Marks endpoint (/web/student/search/IM?flag=IM)
+  const hasIntMarksBtn = /id=["']btnIntMarks["']/i.test(loginText) || /student_im\.js/i.test(loginText);
   let liveInternalMarks: InternalMarksPayload | null = null;
-  if (discoveredTarget) {
+  if (hasIntMarksBtn) {
     try {
-      const fetchOpts: RequestInit = {
-        method: discoveredTarget.method,
+      const intRes = await fetch('https://examweb.ggsipu.ac.in/web/student/search/IM?flag=IM', {
         headers: {
           Cookie: `JSESSIONID=${activeJsid}`,
           Referer: 'https://examweb.ggsipu.ac.in/web/student/studenthome',
-          Accept: 'text/html,application/json,*/*;q=0.8',
+          Accept: 'application/json, text/javascript, */*; q=0.01',
           'Accept-Language': 'en-US,en;q=0.9',
+          'X-Requested-With': 'XMLHttpRequest',
+          'Sec-Fetch-Dest': 'empty',
+          'Sec-Fetch-Mode': 'cors',
+          'Sec-Fetch-Site': 'same-origin',
           'User-Agent': browserUa,
-          ...(discoveredTarget.method === 'POST'
-            ? { 'Content-Type': 'application/x-www-form-urlencoded' }
-            : {}),
         },
-        ...(discoveredTarget.method === 'POST' && discoveredTarget.formFields
-          ? { body: new URLSearchParams(discoveredTarget.formFields) }
-          : {}),
-      };
-      const intRes = await fetch(discoveredTarget.url, fetchOpts);
-      internalMarksDebug.fetchStatus = intRes.status;
-      internalMarksDebug.fetchContentType = intRes.headers.get('content-type') ?? '';
+      });
       if (intRes.ok) {
-        const intText = await intRes.text();
-        const ths: string[] = [];
-        const thRe = /<th\b[^>]*>([\s\S]*?)<\/th>/gi;
-        let tm: RegExpExecArray | null;
-        while ((tm = thRe.exec(intText)) !== null && ths.length < 12) {
-          const t = stripTags(tm[1] ?? '');
-          if (t) ths.push(t.slice(0, 32));
-        }
-        if (ths.length > 0) internalMarksDebug.tableHeaders = ths;
-        internalMarksDebug.rowCount = (intText.match(/<tr\b/gi) ?? []).length;
-        try {
-          const j = JSON.parse(intText) as Record<string, unknown>;
-          if (j && typeof j === 'object') internalMarksDebug.jsonKeys = Object.keys(j).slice(0, 10);
-        } catch {
-          // HTML response
-        }
-
-        const parsedRows = parseInternalMarksPayload(intText, 3);
-        internalMarksDebug.parsedCount = parsedRows.length;
-        if (parsedRows.length > 0) {
-          const maxSem = parsedRows.reduce((acc, r) => Math.max(acc, r.semester), 1);
-          liveInternalMarks = {
-            available: true,
-            windowLabel: 'Internal Marks window is currently open on ExamWeb',
-            semester: maxSem,
-            rows: parsedRows,
-            updatedAt: new Date().toISOString(),
-          };
+        const imJson = (await intRes.json().catch(() => null)) as {
+          status?: string;
+          message?: string;
+        } | null;
+        if (imJson?.status === 'OK' && imJson.message) {
+          const rawArr = JSON.parse(imJson.message) as Array<{
+            euno?: number | string;
+            papercode?: string;
+            papername?: string;
+            maxmarks?: number | string;
+            marks?: number | string;
+          }>;
+          const rows: InternalMarkRow[] = [];
+          for (const rec of Array.isArray(rawArr) ? rawArr : []) {
+            const rawCode = String(rec.papercode ?? '').trim().toUpperCase();
+            if (!rawCode) continue;
+            const paperCode = normalizePaperCode(rawCode);
+            const marksVal = Number(rec.marks);
+            if (!Number.isFinite(marksVal)) continue;
+            const maxVal = Number(rec.maxmarks) || 40;
+            const semNum = Number(rec.euno) || 3;
+            rows.push({
+              paperCode,
+              paperTitle: String(rec.papername ?? paperCode).trim().slice(0, 120),
+              credits: OFFICIAL_CREDITS_MAP[paperCode] ?? OFFICIAL_CREDITS_MAP[rawCode] ?? 4,
+              semester: semNum >= 1 && semNum <= 12 ? semNum : 3,
+              internal: marksVal,
+              maxInternal: maxVal,
+              maxTotal: 100,
+              source: 'examweb',
+            });
+          }
+          if (rows.length > 0) {
+            const maxSem = rows.reduce((acc, r) => Math.max(acc, r.semester), 1);
+            liveInternalMarks = {
+              available: true,
+              windowLabel: 'Live from ExamWeb Internal Marks',
+              semester: maxSem,
+              rows,
+              updatedAt: new Date().toISOString(),
+            };
+          }
         }
       }
     } catch {
@@ -1501,8 +1499,7 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
       gradeDistribution,
     },
     semesters,
-    internalMarksAvailable: Boolean(discoveredInternalUrl),
-    internalMarksDebug,
+    internalMarksAvailable: Boolean(liveInternalMarks),
     updatedAt: new Date().toISOString(),
   };
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -99,12 +99,14 @@ export function ResultsAnalytics({
     ? draftSem
     : results?.semesters[results.semesters.length - 1]?.semester ?? null;
   const [expandedSem, setExpandedSem] = useState<number | null>(defaultOpenSem);
+  const autoExpandedRef = useRef<boolean>(defaultOpenSem !== null);
 
   useEffect(() => {
-    if (expandedSem === null && defaultOpenSem !== null) {
+    if (!autoExpandedRef.current && defaultOpenSem !== null) {
+      autoExpandedRef.current = true;
       setExpandedSem(defaultOpenSem);
     }
-  }, [defaultOpenSem, expandedSem]);
+  }, [defaultOpenSem]);
 
   // Compute full statistical aggregates from declared marksheets
   const stats = useMemo(() => {
