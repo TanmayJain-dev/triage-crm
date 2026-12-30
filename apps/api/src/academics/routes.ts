@@ -750,6 +750,7 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
     await ensureAcademicsSchema(client);
     const savedEw = await loadPortalCreds(client, c.env, 'examweb').catch(() => null);
     if (parsed.data.username?.trim() && parsed.data.password) {
+      await savePortalCreds(client, c.env, 'examweb', parsed.data.username.trim(), parsed.data.password).catch(() => {});
       return { username: parsed.data.username.trim(), password: parsed.data.password };
     }
     return savedEw;
@@ -759,6 +760,8 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
     return c.json({ error: 'EXAMWEB_NOT_CONFIGURED' }, 400);
   }
 
+  const browserUa =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
   const salt = parsed.data.captcha.trim();
   const hashedPasswd = await sha256Base64(creds.password + salt);
   const loginRes = await fetch(`https://examweb.ggsipu.ac.in/web/login;jsessionid=${jsessionid}`, {
@@ -774,44 +777,117 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
       'Sec-Fetch-Mode': 'navigate',
       'Sec-Fetch-Site': 'same-origin',
       'Content-Type': 'application/x-www-form-urlencoded',
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      'User-Agent': browserUa,
     },
     body: new URLSearchParams({
-      username: creds.username,
+      username: creds.username.trim(),
       passwd: hashedPasswd,
       captcha: salt,
     }),
   });
+
+  // Track Spring Security JSESSIONID rotation across redirects
+  let activeJsid = parseSetCookieJSessionId(loginRes.headers) ?? jsessionid;
   const redirectLocation = loginRes.headers.get('location') ?? '';
-  const loginText = loginRes.status >= 300 && loginRes.status < 400 ? '' : await loginRes.text();
-  if (/Invalid Captcha/i.test(loginText)) {
-    return c.json({ error: 'INVALID_CAPTCHA' }, 400);
-  }
-  if (/Session Expired/i.test(loginText)) {
-    deleteCookie(c, EXAMWEB_SESS_COOKIE, { path: '/api/academics/examweb' });
-    return c.json({ error: 'SESSION_EXPIRED' }, 400);
-  }
-  const redirectedHome = redirectLocation.includes('studenthome');
-  if (!redirectedHome && !loginRes.url.includes('studenthome') && !/Home Page/i.test(loginText)) {
-    return c.json({ error: 'AUTH_FAILED' }, 401);
+  let loginText = '';
+
+  if (loginRes.status >= 300 && loginRes.status < 400 && redirectLocation) {
+    const targetUrl = new URL(redirectLocation, 'https://examweb.ggsipu.ac.in');
+    if (/\/login(\.jsp)?($|[?;])/i.test(targetUrl.pathname)) {
+      return c.json(
+        {
+          error: 'AUTH_FAILED',
+          message: 'ExamWeb redirected back to login. Verify your saved ExamWeb password.',
+          upstreamStatus: loginRes.status,
+        },
+        401
+      );
+    }
+    // Follow redirect manually so rotated JSESSIONID cookie is preserved into studenthome
+    const homeRes = await fetch(targetUrl.toString(), {
+      redirect: 'manual',
+      headers: {
+        Cookie: `JSESSIONID=${activeJsid}`,
+        Referer: 'https://examweb.ggsipu.ac.in/web/login.jsp',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'User-Agent': browserUa,
+      },
+    });
+    activeJsid = parseSetCookieJSessionId(homeRes.headers) ?? activeJsid;
+    loginText = homeRes.status >= 300 && homeRes.status < 400 ? '' : await homeRes.text();
+  } else {
+    loginText = await loginRes.text();
+    const msgMatch = loginText.match(/class=["'][^"']*\bmessage\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+    const examwebMsg = msgMatch?.[1]
+      ? msgMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180)
+      : '';
+
+    if (/Invalid Captcha/i.test(examwebMsg || loginText)) {
+      return c.json(
+        { error: 'INVALID_CAPTCHA', message: examwebMsg || 'Invalid Captcha.' },
+        400
+      );
+    }
+    if (/Session Expired/i.test(examwebMsg || loginText)) {
+      deleteCookie(c, EXAMWEB_SESS_COOKIE, { path: '/api/academics/examweb' });
+      return c.json(
+        { error: 'SESSION_EXPIRED', message: examwebMsg || 'ExamWeb session expired.' },
+        400
+      );
+    }
+    const isHome =
+      loginRes.url.includes('studenthome') ||
+      /Home Page|Student Home|student\/search|Logout/i.test(loginText);
+    if (!isHome) {
+      return c.json(
+        {
+          error: 'AUTH_FAILED',
+          message: examwebMsg || `ExamWeb login rejected (HTTP ${loginRes.status}).`,
+          upstreamStatus: loginRes.status,
+        },
+        401
+      );
+    }
   }
 
   const searchRes = await fetch('https://examweb.ggsipu.ac.in/web/student/search?flag=2&euno=100', {
     headers: {
-      Cookie: `JSESSIONID=${jsessionid}`,
+      Cookie: `JSESSIONID=${activeJsid}`,
       Referer: 'https://examweb.ggsipu.ac.in/web/student/studenthome',
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0',
+      Accept: 'application/json, text/javascript, */*; q=0.01',
+      'Accept-Language': 'en-US,en;q=0.9',
+      'X-Requested-With': 'XMLHttpRequest',
+      'Sec-Fetch-Dest': 'empty',
+      'Sec-Fetch-Mode': 'cors',
+      'Sec-Fetch-Site': 'same-origin',
+      'User-Agent': browserUa,
     },
   });
-  const searchJson = (await searchRes.json().catch(() => null)) as {
-    status?: string;
-    message?: string;
-  } | null;
+  const searchRaw = await searchRes.text();
+  let searchJson: { status?: string; message?: string } | null = null;
+  try {
+    searchJson = JSON.parse(searchRaw) as { status?: string; message?: string };
+  } catch {
+    searchJson = null;
+  }
   deleteCookie(c, EXAMWEB_SESS_COOKIE, { path: '/api/academics/examweb' });
 
-  if (!searchJson || searchJson.status !== 'OK' || !searchJson.message) {
-    return c.json({ error: 'NO_RESULTS_FOUND' }, 404);
+  if (!searchRes.ok || !searchJson) {
+    return c.json(
+      {
+        error: 'SEARCH_FAILED',
+        message: `Logged into ExamWeb, but results request returned HTTP ${searchRes.status}.`,
+        upstreamStatus: searchRes.status,
+      },
+      502
+    );
+  }
+  if (searchJson.status !== 'OK' || !searchJson.message) {
+    return c.json(
+      { error: 'NO_RESULTS_FOUND', message: String(searchJson.message ?? 'No results found.') },
+      404
+    );
   }
 
   const parsedMsg = JSON.parse(searchJson.message) as {

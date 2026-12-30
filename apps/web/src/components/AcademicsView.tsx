@@ -258,6 +258,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
   const [ewUser, setEwUser] = useState('');
   const [ewPass, setEwPass] = useState('');
   const [ewSaving, setEwSaving] = useState(false);
+  const [showEwCredOverride, setShowEwCredOverride] = useState(false);
   const [expandedSem, setExpandedSem] = useState<number | null>(null);
 
   // Boot fetch
@@ -652,6 +653,7 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     setCaptchaError(null);
     setCaptchaInput('');
     setCaptchaImg(null);
+    setShowEwCredOverride(false);
     setCaptchaLoading(true);
     const res = await startExamWebCaptcha();
     setCaptchaLoading(false);
@@ -694,14 +696,17 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
     if (!captchaInput.trim()) return;
     setCaptchaSubmitting(true);
     setCaptchaError(null);
+    const overrideCreds = !portalStatus?.examweb.configured || showEwCredOverride;
     const res = await submitExamWebCaptcha({
       captcha: captchaInput.trim(),
-      username: !portalStatus?.examweb.configured && ewUser.trim() ? ewUser.trim() : undefined,
-      password: !portalStatus?.examweb.configured && ewPass ? ewPass : undefined,
+      username: overrideCreds && ewUser.trim() ? ewUser.trim() : undefined,
+      password: overrideCreds && ewPass ? ewPass : undefined,
     });
     setCaptchaSubmitting(false);
     if (!res.ok || !res.result) {
-      if (res.error === 'INVALID_CAPTCHA') {
+      if (res.message) {
+        setCaptchaError(res.message);
+      } else if (res.error === 'INVALID_CAPTCHA') {
         setCaptchaError('Incorrect CAPTCHA — refresh and try again.');
       } else if (res.error === 'SESSION_EXPIRED') {
         setCaptchaError('CAPTCHA session expired — click reload.');
@@ -711,6 +716,14 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
         setCaptchaError('ExamWeb login failed. Check credentials and CAPTCHA.');
       }
       return;
+    }
+    if (overrideCreds && ewUser.trim()) {
+      setPortalStatus((prev) => ({
+        edumarshal: prev?.edumarshal ?? { configured: false, username: null },
+        examweb: { configured: true, username: ewUser.trim() },
+        geminiConfigured: prev?.geminiConfigured ?? false,
+      }));
+      setEwPass('');
     }
     setResults(res.result);
     const latest = res.result.semesters[res.result.semesters.length - 1];
@@ -2198,12 +2211,13 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                 </button>
               </div>
 
-              {!portalStatus?.examweb.configured && (
+              {!portalStatus?.examweb.configured || showEwCredOverride ? (
                 <div className="space-y-2">
                   <input
                     value={ewUser}
                     onChange={(e) => setEwUser(e.target.value)}
-                    placeholder="Enrollment number"
+                    placeholder={portalStatus?.examweb.username || 'Enrollment number'}
+                    autoComplete="username"
                     className="w-full h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
                     style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
                   />
@@ -2212,9 +2226,25 @@ export function AcademicsView({ onNotify }: AcademicsViewProps) {
                     value={ewPass}
                     onChange={(e) => setEwPass(e.target.value)}
                     placeholder="ExamWeb password"
+                    autoComplete="current-password"
                     className="w-full h-9 px-3 rounded-[7px] text-xs bg-transparent outline-none"
                     style={{ border: '1px solid var(--t-line-strong)', color: 'var(--t-ink-1)' }}
                   />
+                </div>
+              ) : (
+                <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--t-ink-3)' }}>
+                  <span className="font-mono-num">Using saved login: {portalStatus.examweb.username}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEwUser(portalStatus.examweb.username ?? '');
+                      setShowEwCredOverride(true);
+                    }}
+                    className="underline underline-offset-2 cursor-pointer"
+                    style={{ color: 'var(--t-accent)' }}
+                  >
+                    Change login
+                  </button>
                 </div>
               )}
 

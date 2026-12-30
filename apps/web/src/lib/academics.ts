@@ -297,7 +297,7 @@ export async function submitExamWebCaptcha(input: {
   captcha: string;
   username?: string;
   password?: string;
-}): Promise<{ ok: boolean; result?: ExamResultsData; error?: string }> {
+}): Promise<{ ok: boolean; result?: ExamResultsData; error?: string; message?: string }> {
   try {
     const res = await fetch('/api/academics/examweb/fetch', {
       method: 'POST',
@@ -305,8 +305,12 @@ export async function submitExamWebCaptcha(input: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
-    const data = (await res.json().catch(() => ({}))) as { result?: ExamResultsData; error?: string };
-    if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+    const data = (await res.json().catch(() => ({}))) as {
+      result?: ExamResultsData;
+      error?: string;
+      message?: string;
+    };
+    if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}`, message: data.message };
     return { ok: true, result: data.result };
   } catch {
     return { ok: false, error: 'OFFLINE' };
