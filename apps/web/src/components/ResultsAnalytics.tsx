@@ -775,6 +775,20 @@ export function ResultsAnalytics({
               </div>
             </div>
 
+            {results?.internalMarksDebug && (
+              <details
+                className="rounded-[10px] px-4 py-2.5 text-[11px] font-mono-num"
+                style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)', color: 'var(--t-ink-3)' }}
+              >
+                <summary className="cursor-pointer select-none" style={{ color: 'var(--t-ink-2)' }}>
+                  ExamWeb link scan ({results.internalMarksDebug.matchedUrl ? `matched ${results.internalMarksDebug.matchedUrl}` : `${results.internalMarksDebug.links.length} links scanned`})
+                </summary>
+                <pre className="mt-2 whitespace-pre-wrap break-all text-[10.5px] leading-relaxed">
+                  {JSON.stringify(results.internalMarksDebug, null, 2)}
+                </pre>
+              </details>
+            )}
+
             {draftRows.length > 0 && (
               <>
                 <div className="rounded-[12px] overflow-x-auto subtle-scroll" style={{ backgroundColor: 'var(--t-surface)', border: '1px solid var(--t-line)' }}>

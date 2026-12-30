@@ -114,6 +114,19 @@ export interface ExamResultsData {
     subjects: ExamResultSubject[];
   }>;
   internalMarksAvailable?: boolean;
+  internalMarksDebug?: {
+    homeHtmlLen: number;
+    links: Array<{ label: string; href: string }>;
+    forms: Array<{ action: string; method: string; buttons: string[] }>;
+    matchedUrl: string | null;
+    matchedMethod?: 'GET' | 'POST';
+    fetchStatus?: number;
+    fetchContentType?: string;
+    tableHeaders?: string[];
+    rowCount?: number;
+    parsedCount: number;
+    jsonKeys?: string[];
+  };
   updatedAt: string;
 }
 

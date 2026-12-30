@@ -349,35 +349,116 @@ function stripTags(html: string): string {
     .trim();
 }
 
-function discoverInternalMarksUrl(homeHtml: string): string | null {
-  // Match <a href="...">Internal Marks</a> or button/onclick referencing internal marks
+interface InternalMarksDebug {
+  homeHtmlLen: number;
+  links: Array<{ label: string; href: string }>;
+  forms: Array<{ action: string; method: string; buttons: string[] }>;
+  matchedUrl: string | null;
+  matchedMethod?: 'GET' | 'POST';
+  fetchStatus?: number;
+  fetchContentType?: string;
+  tableHeaders?: string[];
+  rowCount?: number;
+  parsedCount: number;
+  jsonKeys?: string[];
+}
+
+function sanitizeHrefPath(rawHref: string): string {
+  try {
+    const u = new URL(rawHref, 'https://examweb.ggsipu.ac.in/web/student/');
+    return u.origin === 'https://examweb.ggsipu.ac.in' ? `${u.pathname}${u.search}` : '(external)';
+  } catch {
+    return rawHref.slice(0, 80);
+  }
+}
+
+function inspectStudentHome(homeHtml: string): {
+  links: Array<{ label: string; href: string }>;
+  forms: Array<{ action: string; method: string; buttons: string[] }>;
+  target: { url: string; method: 'GET' | 'POST'; formFields?: Record<string, string> } | null;
+} {
+  const links: Array<{ label: string; href: string }> = [];
+  let target: { url: string; method: 'GET' | 'POST'; formFields?: Record<string, string> } | null = null;
+
   const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let m: RegExpExecArray | null;
   while ((m = anchorRe.exec(homeHtml)) !== null) {
     const href = (m[1] ?? '').trim();
-    const label = stripTags(m[2] ?? '');
-    if (/internal/i.test(label) || /internal/i.test(href)) {
-      if (href && !href.startsWith('#') && !href.toLowerCase().startsWith('javascript:')) {
-        try {
-          const url = new URL(href, 'https://examweb.ggsipu.ac.in/web/student/');
-          if (url.origin === 'https://examweb.ggsipu.ac.in') return url.toString();
-        } catch {
-          // ignore malformed href
+    const label = stripTags(m[2] ?? '').slice(0, 60);
+    if (!href || href.startsWith('#') || href.toLowerCase().startsWith('javascript:')) continue;
+    const cleanPath = sanitizeHrefPath(href);
+    if (links.length < 18) links.push({ label, href: cleanPath });
+    if (!target && /internal|tce|continuous|nues|sessional|assessment/i.test(`${label} ${href}`)) {
+      try {
+        const u = new URL(href, 'https://examweb.ggsipu.ac.in/web/student/');
+        if (u.origin === 'https://examweb.ggsipu.ac.in') {
+          target = { url: u.toString(), method: 'GET' };
         }
+      } catch {
+        // ignore
       }
     }
   }
-  const onclickRe = /["'](\/web\/student\/[^"']*internal[^"']*)["']/i;
-  const om = homeHtml.match(onclickRe);
-  if (om?.[1]) {
-    try {
-      const url = new URL(om[1], 'https://examweb.ggsipu.ac.in');
-      if (url.origin === 'https://examweb.ggsipu.ac.in') return url.toString();
-    } catch {
-      return null;
+
+  const forms: Array<{ action: string; method: string; buttons: string[] }> = [];
+  const formRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
+  while ((m = formRe.exec(homeHtml)) !== null) {
+    const attrs = m[1] ?? '';
+    const inner = m[2] ?? '';
+    const actionMatch = attrs.match(/action=["']([^"']+)["']/i);
+    const methodMatch = attrs.match(/method=["']([^"']+)["']/i);
+    const action = actionMatch?.[1] ?? '';
+    const method = (methodMatch?.[1] ?? 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET';
+    const buttons: string[] = [];
+    const btnRe = /<(?:button|input)\b[^>]*(?:value=["']([^"']*)["']|>([\s\S]*?)<\/button>)/gi;
+    let bm: RegExpExecArray | null;
+    while ((bm = btnRe.exec(inner)) !== null) {
+      const txt = stripTags(bm[1] ?? bm[2] ?? '').slice(0, 50);
+      if (txt) buttons.push(txt);
+    }
+    forms.push({ action: action ? sanitizeHrefPath(action) : '', method, buttons: buttons.slice(0, 8) });
+    if (!target && /internal|tce|continuous|sessional|assessment/i.test(`${action} ${buttons.join(' ')}`)) {
+      const fields: Record<string, string> = {};
+      const inputRe = /<input\b[^>]*>/gi;
+      let im: RegExpExecArray | null;
+      while ((im = inputRe.exec(inner)) !== null) {
+        const tag = im[0] ?? '';
+        const nameM = tag.match(/name=["']([^"']+)["']/i);
+        const valM = tag.match(/value=["']([^"']*)["']/i);
+        if (nameM?.[1] && !/submit|button/i.test(tag)) {
+          fields[nameM[1]] = valM?.[1] ?? '';
+        }
+      }
+      try {
+        const u = new URL(action || 'search', 'https://examweb.ggsipu.ac.in/web/student/');
+        if (u.origin === 'https://examweb.ggsipu.ac.in') {
+          target = { url: u.toString(), method, formFields: fields };
+        }
+      } catch {
+        // ignore
+      }
     }
   }
-  return null;
+
+  // Fallback: inline JS route referencing internal marks
+  if (!target) {
+    const jsRe = /["'](\/web\/student\/[^"']*(?:internal|tce|sessional|assessment)[^"']*)["']/i;
+    const jm = homeHtml.match(jsRe);
+    if (jm?.[1]) {
+      try {
+        const u = new URL(jm[1], 'https://examweb.ggsipu.ac.in');
+        if (u.origin === 'https://examweb.ggsipu.ac.in') target = { url: u.toString(), method: 'GET' };
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return { links, forms, target };
+}
+
+function discoverInternalMarksUrl(homeHtml: string): string | null {
+  return inspectStudentHome(homeHtml).target?.url ?? null;
 }
 
 function parseInternalMarksPayload(rawText: string, defaultSem: number): InternalMarkRow[] {
@@ -469,9 +550,9 @@ function parseInternalMarksPayload(rawText: string, defaultSem: number): Interna
       cells.push(stripTags(tdMatch[1] ?? ''));
     }
     if (cells.length < 3) continue;
-    const codeIdx = cells.findIndex((cell) => /^[A-Z]{2,4}-?\d{3}$/i.test(cell.trim()));
+    const codeIdx = cells.findIndex((cell) => /^[A-Z]{2,4}[\s-]?\d{3}$/i.test(cell.trim()));
     if (codeIdx === -1) continue;
-    const rawCode = (cells[codeIdx] ?? '').trim().toUpperCase();
+    const rawCode = (cells[codeIdx] ?? '').trim().toUpperCase().replace(/\s+/g, '');
     const paperCode = normalizePaperCode(rawCode);
     const paperTitle = (cells[codeIdx + 1] ?? paperCode).trim() || paperCode;
     // Pick the first numeric cell after the title (or "34/40" format)
@@ -1060,19 +1141,30 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
         401
       );
     }
-    // Follow redirect manually so rotated JSESSIONID cookie is preserved into studenthome
-    const homeRes = await fetch(targetUrl.toString(), {
-      redirect: 'manual',
-      headers: {
-        Cookie: `JSESSIONID=${activeJsid}`,
-        Referer: 'https://examweb.ggsipu.ac.in/web/login.jsp',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'User-Agent': browserUa,
-      },
-    });
-    activeJsid = parseSetCookieJSessionId(homeRes.headers) ?? activeJsid;
-    loginText = homeRes.status >= 300 && homeRes.status < 400 ? '' : await homeRes.text();
+    // Follow up to 3 redirects manually so rotated JSESSIONID cookie is preserved into studenthome
+    let nextUrl = targetUrl.toString();
+    for (let hop = 0; hop < 3; hop++) {
+      const homeRes = await fetch(nextUrl, {
+        redirect: 'manual',
+        headers: {
+          Cookie: `JSESSIONID=${activeJsid}`,
+          Referer: 'https://examweb.ggsipu.ac.in/web/login.jsp',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'User-Agent': browserUa,
+        },
+      });
+      activeJsid = parseSetCookieJSessionId(homeRes.headers) ?? activeJsid;
+      const loc = homeRes.headers.get('location') ?? '';
+      if (homeRes.status >= 300 && homeRes.status < 400 && loc) {
+        const resolved = new URL(loc, nextUrl);
+        if (resolved.origin !== 'https://examweb.ggsipu.ac.in') break;
+        nextUrl = resolved.toString();
+        continue;
+      }
+      loginText = await homeRes.text();
+      break;
+    }
   } else {
     loginText = await loginRes.text();
     const msgMatch = loginText.match(/<div\s+class=["']message["'][^>]*>([\s\S]*?)<\/div>/i);
@@ -1108,23 +1200,60 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
     }
   }
 
-  // Check studenthome HTML for GGSIPU's seasonal "Internal Marks" button before it closes
-  const discoveredInternalUrl = discoverInternalMarksUrl(loginText);
+  // Inspect studenthome HTML for GGSIPU's seasonal "Internal Marks" link/form (and store sanitized diagnostics)
+  const homeInfo = inspectStudentHome(loginText);
+  const discoveredTarget = homeInfo.target;
+  const discoveredInternalUrl = discoveredTarget?.url ?? discoverInternalMarksUrl(loginText);
+  const internalMarksDebug: InternalMarksDebug = {
+    homeHtmlLen: loginText.length,
+    links: homeInfo.links,
+    forms: homeInfo.forms,
+    matchedUrl: discoveredInternalUrl ? sanitizeHrefPath(discoveredInternalUrl) : null,
+    matchedMethod: discoveredTarget?.method,
+    parsedCount: 0,
+  };
   let liveInternalMarks: InternalMarksPayload | null = null;
-  if (discoveredInternalUrl) {
+  if (discoveredTarget) {
     try {
-      const intRes = await fetch(discoveredInternalUrl, {
+      const fetchOpts: RequestInit = {
+        method: discoveredTarget.method,
         headers: {
           Cookie: `JSESSIONID=${activeJsid}`,
           Referer: 'https://examweb.ggsipu.ac.in/web/student/studenthome',
           Accept: 'text/html,application/json,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9',
           'User-Agent': browserUa,
+          ...(discoveredTarget.method === 'POST'
+            ? { 'Content-Type': 'application/x-www-form-urlencoded' }
+            : {}),
         },
-      });
+        ...(discoveredTarget.method === 'POST' && discoveredTarget.formFields
+          ? { body: new URLSearchParams(discoveredTarget.formFields) }
+          : {}),
+      };
+      const intRes = await fetch(discoveredTarget.url, fetchOpts);
+      internalMarksDebug.fetchStatus = intRes.status;
+      internalMarksDebug.fetchContentType = intRes.headers.get('content-type') ?? '';
       if (intRes.ok) {
         const intText = await intRes.text();
+        const ths: string[] = [];
+        const thRe = /<th\b[^>]*>([\s\S]*?)<\/th>/gi;
+        let tm: RegExpExecArray | null;
+        while ((tm = thRe.exec(intText)) !== null && ths.length < 12) {
+          const t = stripTags(tm[1] ?? '');
+          if (t) ths.push(t.slice(0, 32));
+        }
+        if (ths.length > 0) internalMarksDebug.tableHeaders = ths;
+        internalMarksDebug.rowCount = (intText.match(/<tr\b/gi) ?? []).length;
+        try {
+          const j = JSON.parse(intText) as Record<string, unknown>;
+          if (j && typeof j === 'object') internalMarksDebug.jsonKeys = Object.keys(j).slice(0, 10);
+        } catch {
+          // HTML response
+        }
+
         const parsedRows = parseInternalMarksPayload(intText, 3);
+        internalMarksDebug.parsedCount = parsedRows.length;
         if (parsedRows.length > 0) {
           const maxSem = parsedRows.reduce((acc, r) => Math.max(acc, r.semester), 1);
           liveInternalMarks = {
@@ -1314,6 +1443,7 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
     },
     semesters,
     internalMarksAvailable: Boolean(discoveredInternalUrl),
+    internalMarksDebug,
     updatedAt: new Date().toISOString(),
   };
 
