@@ -818,18 +818,18 @@ academicsRoutes.post('/examweb/fetch', async (c) => {
     loginText = homeRes.status >= 300 && homeRes.status < 400 ? '' : await homeRes.text();
   } else {
     loginText = await loginRes.text();
-    const msgMatch = loginText.match(/class=["'][^"']*\bmessage\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+    const msgMatch = loginText.match(/<div\s+class=["']message["'][^>]*>([\s\S]*?)<\/div>/i);
     const examwebMsg = msgMatch?.[1]
       ? msgMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180)
       : '';
 
-    if (/Invalid Captcha/i.test(examwebMsg || loginText)) {
+    if (/Invalid Captcha/i.test(examwebMsg) || /Invalid Captcha/i.test(loginText)) {
       return c.json(
         { error: 'INVALID_CAPTCHA', message: examwebMsg || 'Invalid Captcha.' },
         400
       );
     }
-    if (/Session Expired/i.test(examwebMsg || loginText)) {
+    if (/Session Expired/i.test(examwebMsg) || /Session Expired/i.test(loginText)) {
       deleteCookie(c, EXAMWEB_SESS_COOKIE, { path: '/api/academics/examweb' });
       return c.json(
         { error: 'SESSION_EXPIRED', message: examwebMsg || 'ExamWeb session expired.' },
